@@ -24,6 +24,10 @@ hospedados no GitHub Releases. Consulte o guia da sua plataforma antes de abrir:
 São versões de desenvolvimento, não uma edição final. No jogo, o idioma pode
 ser alterado em `Settings → Language` / `Configurações → Idioma`.
 
+No menu inicial, pressione **F8** ou escolha **Demonstração de armas** para
+abrir a arena. As teclas **1 a 7** equipam as armas indicadas no HUD.
+Para apagar uma campanha, abra o slot em **Campanha** e confirme **Excluir save**.
+
 Para relatar um erro ou sugerir uma melhoria, use `Enviar feedback` no menu
 inicial ou em Configurações durante uma partida. O envio acontece dentro do
 jogo, após sua confirmação. São enviados apenas a categoria, a mensagem que

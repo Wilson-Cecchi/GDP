@@ -50,6 +50,7 @@ MenuView makeMenuView(const MenuFlowState& s, const std::array<CampaignSlotInfo,
         row("SETTINGS"); view.rows.back().destination = MenuPage::Settings;
         view.rows.back().command = MenuCommand::OpenSettings;
         row("SEND FEEDBACK"); view.rows.back().destination = MenuPage::FeedbackCategory;
+        row("WEAPON DEMO [F8]"); view.rows.back().command = MenuCommand::WeaponDemo;
         row("QUIT GAME"); view.rows.back().command = MenuCommand::ExitGame; break;
     case MenuPage::CampaignSlots:
         view.title = "CAMPAIGN / STORY"; view.subtitle = "3 SAVES  -  10 FLOORS";
@@ -64,7 +65,11 @@ MenuView makeMenuView(const MenuFlowState& s, const std::array<CampaignSlotInfo,
     case MenuPage::CampaignSlot:
         view.title = "CAMPAIGN - SLOT " + std::to_string(s.slot + 1U);
         view.subtitle = "CHECKPOINT: START OF EACH FLOOR";
-        row("CONTINUE", slots[s.slot].checkpoint.has_value()); row("NEW GAME"); row("BACK"); break;
+        row("CONTINUE", slots[s.slot].checkpoint.has_value());
+        row("NEW GAME");
+        if (slots[s.slot].occupied) row("DELETE SAVE");
+        row("BACK");
+        break;
     case MenuPage::Difficulty:
         view.title = "BASE DIFFICULTY"; view.subtitle = "THREAT INCREASES EACH FLOOR";
         row("EASY"); row("NORMAL"); row("HARD"); row("BACK"); break;
@@ -72,6 +77,12 @@ MenuView makeMenuView(const MenuFlowState& s, const std::array<CampaignSlotInfo,
         view.title = "REPLACE SLOT " + std::to_string(s.slot + 1U) + "?";
         view.subtitle = "THE PREVIOUS SAVE WILL BE REPLACED";
         row("CANCEL"); row("START NEW GAME"); break;
+    case MenuPage::DeleteSaveConfirmation:
+        view.title = "DELETE SAVE IN SLOT " + std::to_string(s.slot + 1U) + "?";
+        view.subtitle = "PROGRESS IN THIS SLOT WILL BE ERASED";
+        row("CANCEL");
+        row("DELETE SAVE", slots[s.slot].occupied);
+        break;
     case MenuPage::Speedrun:
         view.title = "SPEEDRUN"; view.subtitle = "HARD ONLY - TIMER RUNS WHILE PAUSED";
         row("START RUN"); row("LEADERBOARD"); row("BEST SEED", !board.empty()); row("BACK"); break;
@@ -219,7 +230,9 @@ MenuCommand backMenu(MenuFlowState& s) noexcept
     case MenuPage::Root: return MenuCommand::ExitGame;
     case MenuPage::CampaignSlots: case MenuPage::Speedrun: open(s, MenuPage::Root); break;
     case MenuPage::CampaignSlot: open(s, MenuPage::CampaignSlots); s.selection = s.slot; break;
-    case MenuPage::Difficulty: case MenuPage::Overwrite: open(s, MenuPage::CampaignSlot); break;
+    case MenuPage::Difficulty: case MenuPage::Overwrite: case MenuPage::DeleteSaveConfirmation:
+        open(s, MenuPage::CampaignSlot);
+        break;
     case MenuPage::Leaderboard: open(s, MenuPage::Speedrun); break;
     case MenuPage::Settings: open(s, MenuPage::Root); return MenuCommand::CloseSettings;
     case MenuPage::FeedbackCategory:
@@ -310,10 +323,17 @@ MenuCommand activateMenu(MenuFlowState& s, const MenuView& view, const std::arra
         s.slot = selected; open(s, MenuPage::CampaignSlot);
     } else if (s.page == MenuPage::CampaignSlot && selected == 0U) return MenuCommand::ContinueCampaign;
     else if (s.page == MenuPage::CampaignSlot && selected == 1U) { open(s, MenuPage::Difficulty); s.selection = 1U; }
+    else if (s.page == MenuPage::CampaignSlot && selected == 2U && slots[s.slot].occupied) {
+        open(s, MenuPage::DeleteSaveConfirmation);
+    }
     else if (s.page == MenuPage::Difficulty && selected < 3U) {
         s.difficulty = static_cast<gameplay::Difficulty>(selected);
         if (slots[s.slot].occupied) open(s, MenuPage::Overwrite); else return MenuCommand::NewCampaign;
     } else if (s.page == MenuPage::Overwrite && selected == 1U) return MenuCommand::NewCampaign;
+    else if (s.page == MenuPage::DeleteSaveConfirmation && selected == 1U && slots[s.slot].occupied) {
+        open(s, MenuPage::CampaignSlot);
+        return MenuCommand::DeleteCampaignSave;
+    }
     else if (s.page == MenuPage::Speedrun && selected == 0U) return MenuCommand::StartSpeedrun;
     else if (s.page == MenuPage::Speedrun && selected == 1U) { open(s, MenuPage::Leaderboard); }
     else if (s.page == MenuPage::Speedrun && selected == 2U) return MenuCommand::BestSeed;

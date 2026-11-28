@@ -27,8 +27,19 @@ void menuTests() {
     std::array<CampaignSlotInfo, 3> slots{};
     RuntimeSettings settings;
     auto view = [&] { return makeMenuView(state, slots, {}, settings, true); };
-    expect(view().rows.size() == 6U && view().rows[0].text == "TEST MODE", "development root includes feedback");
-    expect(makeMenuView(state, slots, {}, settings, false).rows.size() == 5U, "shipping root omits Test Mode");
+    const auto developmentRoot = view();
+    expect(developmentRoot.rows.size() == 7U
+            && developmentRoot.rows[0].text == "TEST MODE"
+            && developmentRoot.rows[5].command == MenuCommand::WeaponDemo
+            && developmentRoot.rows.back().command == MenuCommand::ExitGame,
+        "development root offers weapon demo and keeps quit at the end");
+    const auto shippingRoot = makeMenuView(state, slots, {}, settings, false);
+    expect(shippingRoot.rows.size() == 6U && shippingRoot.rows[0].text == "CAMPAIGN / STORY"
+            && shippingRoot.rows[4].text == "WEAPON DEMO [F8]",
+        "shipping root provides the weapon demo shortcut");
+    state.selection = 4U;
+    expect(activateMenu(state, shippingRoot, slots) == MenuCommand::WeaponDemo,
+        "shipping weapon demo launches with menu activation");
     state.selection = 1U; (void)activateMenu(state, view(), slots);
     expect(state.page == MenuPage::CampaignSlots && view().rows.size() == 4U, "campaign opens three independent slots");
     state.selection = 2U; (void)activateMenu(state, view(), slots);
@@ -99,6 +110,63 @@ void menuTests() {
         && state.page == MenuPage::Root,
         "feedback returns to the title when opened from settings");
 }
+void saveDeletionMenuTests()
+{
+    using namespace gdp::game;
+    using namespace gdp::gameplay;
+    MenuFlowState state;
+    state.page = MenuPage::CampaignSlot;
+    state.slot = 2U;
+    std::array<CampaignSlotInfo, 3> slots{};
+    RuntimeSettings settings;
+    const auto view = [&] { return makeMenuView(state, slots, {}, settings, false); };
+    expect(view().rows.size() == 3U && view().rows[2].text == "BACK",
+        "empty save slot has no delete action");
+    state.selection = 2U;
+    expect(activateMenu(state, view(), slots) == MenuCommand::None
+            && state.page == MenuPage::CampaignSlots && state.selection == 2U,
+        "back from an empty slot preserves the selected slot");
+
+    (void)activateMenu(state, view(), slots);
+    slots[2].occupied = true;
+    expect(!view().rows[0].enabled && view().rows[2].text == "DELETE SAVE",
+        "unreadable save can be deleted without being available to continue");
+    state.selection = 2U;
+    expect(activateMenu(state, view(), slots) == MenuCommand::None
+            && state.page == MenuPage::DeleteSaveConfirmation && state.selection == 0U
+            && view().title == "DELETE SAVE IN SLOT 3?" && view().rows[0].text == "CANCEL",
+        "delete opens a confirmation with Cancel selected and identifies the slot");
+    expect(activateMenu(state, view(), slots) == MenuCommand::None
+            && state.page == MenuPage::CampaignSlot && state.slot == 2U
+            && slots[2].occupied,
+        "cancel returns to the same slot without requesting deletion");
+
+    state.selection = 2U;
+    (void)activateMenu(state, view(), slots);
+    moveMenuSelection(state, view(), 1);
+    expect(backMenu(state) == MenuCommand::None
+            && state.page == MenuPage::CampaignSlot && state.slot == 2U,
+        "back cancels the confirmation even when Delete Save is selected");
+
+    slots[2].checkpoint.emplace();
+    settings.language = Language::PortugueseBrazil;
+    state.selection = 2U;
+    (void)activateMenu(state, view(), slots);
+    const auto confirmation = view();
+    expect(confirmation.title == "EXCLUIR SAVE DO SLOT 3?"
+            && confirmation.subtitle == "O PROGRESSO DESTE SLOT SERÁ APAGADO"
+            && confirmation.rows[0].text == "CANCELAR"
+            && confirmation.rows[1].text == "EXCLUIR SAVE",
+        "delete confirmation is fully localized in Brazilian Portuguese");
+    moveMenuSelection(state, confirmation, 1);
+    expect(activateMenu(state, view(), slots) == MenuCommand::DeleteCampaignSave
+            && state.page == MenuPage::CampaignSlot && state.slot == 2U,
+        "confirm emits the delete command for the same slot");
+    state.notice = "COULD NOT DELETE SAVE";
+    expect(view().subtitle == "NÃO FOI POSSÍVEL EXCLUIR O SAVE",
+        "deletion error is visible and localized in the slot menu");
+}
+
 void feedbackTests() {
     using namespace gdp::game;
     expect(!validPlayerFeedback(" \n\t") && !validPlayerFeedback(""), "blank feedback cannot be sent");
@@ -211,6 +279,13 @@ void layoutTests() {
     using namespace gdp::gameplay;
     expect(localize(Language::English, "CAMPAIGN / STORY") == "CAMPAIGN / STORY", "English is unchanged");
     expect(localize(Language::PortugueseBrazil, "CAMPAIGN / STORY") == "CAMPANHA / HISTÓRIA", "Brazilian Portuguese includes accents");
+    expect(localize(Language::PortugueseBrazil, "WEAPON DEMO [F8]")
+            == "DEMONSTRAÇÃO DE ARMAS [F8]"
+            && localize(Language::PortugueseBrazil, "1 CARBINE  2 PISTOL  3 KNIFE  4 GRENADE")
+                == "1 CARABINA  2 PISTOLA  3 FACA  4 GRANADA"
+            && localize(Language::PortugueseBrazil, "5 SNIPER  6 SHOTGUN  7 SMG")
+                == "5 PRECISÃO  6 ESCOPETA  7 SUBMETRALHADORA",
+        "weapon demo keeps keyboard shortcuts with Brazilian Portuguese weapon labels");
     expect(localize(Language::PortugueseBrazil, "RECOVER KEY") == "RECUPERE A CHAVE"
             && localize(Language::PortugueseBrazil, "SECURE ARENA") == "CONTROLE A ARENA"
             && localize(Language::PortugueseBrazil, "ACTIVATE TERMINAL") == "ATIVE O TERMINAL"
@@ -474,7 +549,7 @@ void campaignLootTests() {
 int main() {
     const auto directory = std::filesystem::temp_directory_path() / ("gdp_frontend_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     std::filesystem::create_directories(directory);
-    menuTests(); feedbackTests(); bindingsTests(); layoutTests(); backdropTests(); persistenceTests(directory); campaignLootTests();
+    menuTests(); saveDeletionMenuTests(); feedbackTests(); bindingsTests(); layoutTests(); backdropTests(); persistenceTests(directory); campaignLootTests();
     std::error_code error; std::filesystem::remove_all(directory, error);
     return failures == 0 ? 0 : 1;
 }

@@ -139,6 +139,7 @@ private:
     void loadPersistedCampaignCheckpoint();
     [[nodiscard]] bool saveCurrentCampaignCheckpoint();
     [[nodiscard]] bool clearPersistedCampaignCheckpoint();
+    [[nodiscard]] bool deleteCampaignSave(std::size_t slot);
     [[nodiscard]] bool isCampaignExitTargeted() const;
 
     ApplicationConfig config_;
@@ -164,6 +165,7 @@ private:
     std::vector<gameplay::SpeedrunRecord> speedrunLeaderboard_;
     std::optional<std::filesystem::path> speedrunLeaderboardPath_;
     float runDifficulty_{1.0F};
+    bool weaponDemo_{false};
     gameplay::SessionSystem session_;
     gameplay::FeedbackState feedback_;
     gameplay::FootstepState footsteps_;

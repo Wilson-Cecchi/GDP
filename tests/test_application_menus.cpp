@@ -16,6 +16,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
+#include <fstream>
 #include <iostream>
 #include <tuple>
 #include <vector>
@@ -1024,11 +1025,69 @@ struct ApplicationMenuTestAccess {
         expect(app.playerBodyMotion_.weight == 0,"stopping in live game blends legs to rest");
         (void)app.returnToMainMenu();
         expect(app.playerBodyMotion_ == visual::PlayerBodyMotion{},"return/restart clears lower-body pose history");
-        app.shutdown();
+        const auto pref = directory / "WKC" / "GDP";
         for (unsigned slot = 1U; slot <= 3U; ++slot) {
-            auto cp = persistence::loadCampaignCheckpoint(directory / "WKC" / "GDP" / ("campaign_slot_" + std::to_string(slot) + ".toml"));
+            auto cp = persistence::loadCampaignCheckpoint(pref / ("campaign_slot_" + std::to_string(slot) + ".toml"));
             expect(cp.checkpoint.has_value(), "independent slot remains valid after all modes");
         }
+        const auto slotOne = pref / "campaign_slot_1.toml";
+        const auto slotTwo = pref / "campaign_slot_2.toml";
+        const auto slotThree = pref / "campaign_slot_3.toml";
+        const auto firstSave = persistence::loadCampaignCheckpoint(slotOne).checkpoint;
+        const auto secondSave = persistence::loadCampaignCheckpoint(slotTwo).checkpoint;
+        const auto thirdSave = persistence::loadCampaignCheckpoint(slotThree).checkpoint;
+        key(Key::F8);
+        expect(app.weaponDemo_ && app.session_.state().mode == gameplay::RunMode::TestMode
+                && app.world_ && app.world_->rooms.size() == 1U && !app.fatalError_,
+            "F8 launches the isolated weapon demonstration");
+        const auto selectDemoWeapon = [&](const Key control) {
+            key(control);
+            release();
+            app.fixedUpdate(1.0 / 60.0);
+        };
+        using gameplay::WeaponArchetype;
+        for (const auto& [control, role] : std::array{
+                 std::pair{Key::Digit5, WeaponArchetype::Sniper},
+                 std::pair{Key::Digit6, WeaponArchetype::Shotgun},
+                 std::pair{Key::Digit7, WeaponArchetype::SubmachineGun},
+                 std::pair{Key::Digit1, WeaponArchetype::Carbine},
+                 std::pair{Key::Digit2, WeaponArchetype::Pistol},
+                 std::pair{Key::Digit3, WeaponArchetype::Knife},
+             }) {
+            selectDemoWeapon(control);
+            expect(app.weapon_.definition().archetype == role && !app.grenadeSelected_,
+                "the demo number key equips the requested weapon");
+        }
+        while (app.player_.useGrenade()) {}
+        selectDemoWeapon(Key::Digit4);
+        expect(app.grenadeSelected_ && app.player_.state().grenades > 0U,
+            "the demo grenade key equips and replenishes grenades");
+        expect(app.returnToMainMenu() && !app.weaponDemo_
+                && persistence::loadCampaignCheckpoint(slotOne).checkpoint == firstSave
+                && persistence::loadCampaignCheckpoint(slotTwo).checkpoint == secondSave
+                && persistence::loadCampaignCheckpoint(slotThree).checkpoint == thirdSave,
+            "the demo leaves every Campaign save intact");
+
+        choose("CAMPAIGN"); choose("SLOT 2"); choose("DELETE SAVE");
+        key(Key::Enter);
+        expect(app.menuFlow_.page == MenuPage::CampaignSlot
+                && persistence::loadCampaignCheckpoint(slotTwo).checkpoint == secondSave,
+            "the default confirmation choice keeps the existing save");
+        const auto temporarySlot = pref / "campaign_slot_2.toml.tmp";
+        std::filesystem::create_directory(temporarySlot);
+        std::ofstream(temporarySlot / "blocked") << "occupied";
+        choose("DELETE SAVE"); choose("DELETE SAVE");
+        expect(app.menuFlow_.notice == "COULD NOT DELETE SAVE"
+                && app.campaignSlots_[1].checkpoint == secondSave
+                && persistence::loadCampaignCheckpoint(slotTwo).checkpoint == secondSave,
+            "a failed deletion preserves the selected save on disk and in the menu");
+        std::filesystem::remove_all(temporarySlot);
+        choose("DELETE SAVE"); choose("DELETE SAVE");
+        expect(!app.campaignSlots_[1].occupied && !std::filesystem::exists(slotTwo)
+                && persistence::loadCampaignCheckpoint(slotOne).checkpoint == firstSave
+                && persistence::loadCampaignCheckpoint(slotThree).checkpoint == thirdSave,
+            "confirmation deletes only the selected Campaign save");
+        app.shutdown();
         config.worldSeed = 999U;
         Application reopened{config};
         expect(reopened.initialize(), "second process session boots");
@@ -1039,8 +1098,6 @@ struct ApplicationMenuTestAccess {
         expect(reopened.runtimeSettings_.controls.values[0] == gameplay::bindingForName("I"), "remapped controls reload on subsequent launch");
         expect(reopened.speedrunLeaderboard_.size() == 1U, "leaderboard reloads on subsequent launch");
         reopened.shutdown();
-        const auto pref = directory / "WKC" / "GDP";
-        const auto slotOne = pref / "campaign_slot_1.toml";
         auto old = persistence::loadCampaignCheckpoint(slotOne).checkpoint;
         if (old) {
             expect(persistence::saveCampaignCheckpoint(pref / "campaign_checkpoint.toml", *old), "legacy fixture created");

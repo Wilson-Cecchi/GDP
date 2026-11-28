@@ -529,11 +529,11 @@ bool removeCampaignCheckpoint(const std::filesystem::path& path) noexcept
 {
     try {
         std::error_code error;
-        (void)std::filesystem::remove(path, error);
-        if (error) return false;
         std::filesystem::path temporary = path;
         temporary += ".tmp";
         (void)std::filesystem::remove(temporary, error);
+        if (error) return false;
+        (void)std::filesystem::remove(path, error);
         return !error;
     } catch (...) {
         return false;

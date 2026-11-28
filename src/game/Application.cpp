@@ -5,9 +5,7 @@
 #include "game/HudMap.hpp"
 #include "game/Localization.hpp"
 #include "game/SeedDomains.hpp"
-#if GDP_ENABLE_TEST_MODE
 #include "game/TestArena.hpp"
-#endif
 #include "core/Hash.hpp"
 #include "core/Log.hpp"
 #include "gameplay/Combat.hpp"
@@ -67,6 +65,14 @@ constexpr float weaponMeleeDuration = 0.28F;
 constexpr float weaponMuzzleFlashDuration = 0.055F;
 constexpr float weaponEquipDuration = 0.48F;
 constexpr float grenadeEquipDuration = 0.66F;
+constexpr std::array demoWeaponKeys{
+    std::pair{Key::Digit1, gameplay::WeaponArchetype::Carbine},
+    std::pair{Key::Digit2, gameplay::WeaponArchetype::Pistol},
+    std::pair{Key::Digit3, gameplay::WeaponArchetype::Knife},
+    std::pair{Key::Digit5, gameplay::WeaponArchetype::Sniper},
+    std::pair{Key::Digit6, gameplay::WeaponArchetype::Shotgun},
+    std::pair{Key::Digit7, gameplay::WeaponArchetype::SubmachineGun},
+};
 
 float equipPresentationDuration(const gameplay::WeaponArchetype archetype) noexcept
 {
@@ -1185,10 +1191,10 @@ bool Application::initializeRun()
         worldConfig.loopBudget = layout.loopBudget;
         worldConfig.maximumAttempts = 128U;
     }
-    world::WorldGenerationResult generation = world::generateWorld(
-        config_.worldSeed, worldConfig);
-#if GDP_ENABLE_TEST_MODE
-    if (session_.state().mode == gameplay::RunMode::TestMode) {
+    world::WorldGenerationResult generation;
+    if (weaponDemo_) {
+        generation.world = makeTestArena(config_.worldSeed);
+    } else if (session_.state().mode == gameplay::RunMode::TestMode) {
         generation.world = config_.storageRoomPreview
             ? makeStorageRoomPreview(config_.worldSeed)
             : config_.bossRoomPreview
@@ -1214,8 +1220,9 @@ bool Application::initializeRun()
                                 : config_.industrialCorridorPreview
                                     ? makeIndustrialCorridorPreview(config_.worldSeed)
                         : makeTestArena(config_.worldSeed);
+    } else {
+        generation = world::generateWorld(config_.worldSeed, worldConfig);
     }
-#endif
     performanceMonitor_.setWorldGenerationMilliseconds(
         std::chrono::duration<double, std::milli>(
             Clock::now() - worldGenerationStart).count());
@@ -1259,7 +1266,7 @@ bool Application::initializeRun()
         {0.0F, 0.0F, -1.0F}, startRoom->rotation);
     const wkc::core::Vec3 startPosition = startRoom->transform.position
         + wkc::core::rotateQuarterTurns(
-            {0.0F, 0.0F, config_.bossRoomPreview ? 13.0F : 4.0F},
+            {0.0F, 0.0F, !weaponDemo_ && config_.bossRoomPreview ? 13.0F : 4.0F},
             startRoom->rotation);
     player_.spawn(startPosition, yawForDirection(startForward));
     playerBodyMotion_ = {};
@@ -1287,7 +1294,6 @@ bool Application::initializeRun()
         campaignFloorEntry_.reset();
     }
     world::InitialEntitySet initialEntities;
-#if GDP_ENABLE_TEST_MODE
     if (session_.state().mode == gameplay::RunMode::TestMode) {
         const entities::PlayerCreateInfo playerInfo{
             .transform = {.position = player_.state().position},
@@ -1295,7 +1301,9 @@ bool Application::initializeRun()
             .armor = player_.state().armor,
             .maximumArmor = player_.state().maximumArmor,
         };
-        initialEntities = config_.storageRoomPreview
+        initialEntities = weaponDemo_
+            ? populateTestArena(*world_, entities_, playerInfo)
+            : config_.storageRoomPreview
             ? populateStorageRoomPreview(*world_, entities_, playerInfo)
             : config_.bossRoomPreview
                 ? populateBossRoomPreview(*world_, entities_, playerInfo)
@@ -1317,7 +1325,7 @@ bool Application::initializeRun()
                                 : config_.industrialCorridorPreview
                                     ? populateIndustrialCorridorPreview(*world_, entities_, playerInfo)
                         : populateTestArena(*world_, entities_, playerInfo);
-        const bool mapPreview = config_.storageRoomPreview
+        const bool mapPreview = !weaponDemo_ && (config_.storageRoomPreview
             || config_.combatRoomPreview || config_.bossRoomPreview
             || config_.cafeteriaPreview
             || config_.cafeteriaLongPreview
@@ -1325,7 +1333,7 @@ bool Application::initializeRun()
             || config_.technicalLPreview
             || config_.securityPreview || config_.securityTPreview
             || config_.centralHubPreview
-            || config_.industrialCorridorPreview;
+            || config_.industrialCorridorPreview);
         const gameplay::WeaponArchetype previewWeapon = mapPreview
             ? gameplay::WeaponArchetype::Sniper
             : gameplay::WeaponArchetype::Carbine;
@@ -1333,25 +1341,25 @@ bool Application::initializeRun()
             log(LogLevel::Error, "Cannot equip the test room starting weapon");
             return false;
         }
-        if (config_.bossRoomPreview) {
+        if (mapPreview && config_.bossRoomPreview) {
             roomEntryGraceRemaining_[world_->rooms.front().id] = 1.25F;
         }
-        log(LogLevel::Info, mapPreview
+        log(LogLevel::Info, weaponDemo_ ? "Weapon demo starts with Carbine" : mapPreview
             ? "Map preview starts with Sniper"
             : "Test arena starts with Carbine");
-    } else
-#endif
-    initialEntities = world::populateInitialEntities(
-        *world_, entities_,
-        {
-            .transform = {.position = player_.state().position},
-            .health = player_.state().health,
-            .armor = player_.state().armor,
-            .maximumArmor = player_.state().maximumArmor,
-        },
-        runDifficulty_, session_.state().mode == gameplay::RunMode::Campaign,
-        session_.state().mode == gameplay::RunMode::Campaign
-            ? session_.state().campaignFloor : 1U);
+    } else {
+        const bool campaign = session_.state().mode == gameplay::RunMode::Campaign;
+        initialEntities = world::populateInitialEntities(
+            *world_, entities_,
+            {
+                .transform = {.position = player_.state().position},
+                .health = player_.state().health,
+                .armor = player_.state().armor,
+                .maximumArmor = player_.state().maximumArmor,
+            },
+            runDifficulty_, campaign,
+            campaign ? session_.state().campaignFloor : 1U);
+    }
     if (!initialEntities.isValid()) {
         log(LogLevel::Error, "Initial entity population requires START and Terminal rooms");
         return false;
@@ -2271,7 +2279,17 @@ void Application::processEvents()
     }
     const bool grenadeAnimationLocked = grenadeCook_.active()
         || grenadeThrowRemaining_ > 0.0F;
-    if (!grenadeAnimationLocked && pressed(ControlAction::Equipment)) {
+    const bool demoGrenade = weaponDemo_ && input_.wasKeyPressed(Key::Digit4);
+    const auto demoWeapon = weaponDemo_
+        ? std::find_if(demoWeaponKeys.begin(), demoWeaponKeys.end(),
+            [this](const auto& binding) { return input_.wasKeyPressed(binding.first); })
+        : demoWeaponKeys.end();
+    if (!grenadeAnimationLocked && demoWeapon != demoWeaponKeys.end()) {
+        grenadeSelected_ = false;
+        weaponSwitchPending_ = demoWeapon->second;
+    } else if (!grenadeAnimationLocked
+        && (demoGrenade || pressed(ControlAction::Equipment))) {
+        if (demoGrenade) player_.refillGrenades();
         grenadeSelected_ = true;
         weapon_.cancelQueuedShotgunFire();
         weaponSwitchPending_.reset();
@@ -2343,6 +2361,7 @@ bool Application::stageCampaignFloorReplay()
 
 bool Application::returnToMainMenu()
 {
+    weaponDemo_ = false;
     campaignCarryover_.reset();
     campaignFloorEntry_.reset();
     campaignMission_ = {};
@@ -2793,6 +2812,35 @@ bool Application::clearPersistedCampaignCheckpoint()
     return true;
 }
 
+bool Application::deleteCampaignSave(const std::size_t slot)
+{
+    if (slot >= campaignSlots_.size()
+        || !campaignSlots_[slot].occupied || !campaignSlotPaths_[slot]) {
+        return false;
+    }
+    const auto& path = *campaignSlotPaths_[slot];
+    if (slot == 0U) {
+        // A retained legacy source could otherwise refill an explicitly deleted slot.
+        const auto directory = path.parent_path();
+        const auto backup = directory / "campaign_checkpoint.legacy.toml";
+        const auto legacy = directory / "campaign_checkpoint.toml";
+        std::error_code error;
+        if (!std::filesystem::exists(backup, error) && !error
+            && persistence::loadCampaignCheckpoint(legacy).checkpoint) {
+            std::filesystem::rename(legacy, backup, error);
+        }
+        if (error) return false;
+    }
+    if (!persistence::removeCampaignCheckpoint(path)) {
+        return false;
+    }
+    campaignSlots_[slot] = {};
+    if (campaignCheckpointPath_ == campaignSlotPaths_[slot]) {
+        campaignCheckpoint_.reset();
+    }
+    return true;
+}
+
 bool Application::isCampaignExitTargeted() const
 {
     if (session_.state().mode != gameplay::RunMode::Campaign
@@ -2901,17 +2949,27 @@ void Application::fixedUpdate(const double fixedStep)
             remaining = std::max(remaining, roomEntryGraceSeconds);
         }
     };
-    if (weaponSwitchPending_ && player_.state().alive
-        && weapon_.switchTo(*weaponSwitchPending_)) {
-        aimBlend_ = 0.0F;
-        reloadPending_ = false;
-        firePending_ = false;
-        quickMeleePending_ = false;
-        fireHeld_ = false;
-        log(LogLevel::Info,
-            std::string{"Weapon selected: "}
-                + gameplay::weaponArchetypeName(
-                    weapon_.definition().archetype));
+    if (weaponSwitchPending_ && player_.state().alive) {
+        const auto requested = *weaponSwitchPending_;
+        bool switched = weapon_.switchTo(requested);
+        if (weaponDemo_ && !weapon_.ownsWeapon(requested)) {
+            gameplay::Weapon demoLoadout;
+            if (requested == gameplay::WeaponArchetype::Pistol
+                || demoLoadout.equip(requested)) {
+                weapon_ = std::move(demoLoadout);
+                switched = true;
+            }
+        }
+        if (switched) {
+            aimBlend_ = 0.0F;
+            reloadPending_ = false;
+            firePending_ = false;
+            quickMeleePending_ = false;
+            fireHeld_ = false;
+            log(LogLevel::Info,
+                std::string{"Weapon selected: "}
+                    + gameplay::weaponArchetypeName(weapon_.definition().archetype));
+        }
     }
     weaponSwitchPending_.reset();
     const auto syncEquipVisual = [this] {
@@ -2930,7 +2988,7 @@ void Application::fixedUpdate(const double fixedStep)
         equipOutgoingGrenade_ = sourceGrenade;
         equipOutgoingVisible_ = sourceGrenade
             ? grenadeThrowRemaining_ <= 0.0F && player_.state().grenades > 0U
-            : weapon_.ownsWeapon(sourceWeapon);
+            : weaponDemo_ || weapon_.ownsWeapon(sourceWeapon);
         presentedWeapon_ = selectedWeapon;
         presentedGrenade_ = grenadeSelected_;
         equipSequenceDuration_ = grenadeSelected_ ? grenadeEquipDuration
@@ -5155,6 +5213,7 @@ void Application::render()
     hud.language = runtimeSettings_.language;
     if (settingsMenu_.active) fillFrontendMenuHud(hud);
     hud.visible = true;
+    hud.weaponDemo = weaponDemo_;
     hud.flashlightOn = flashlightOn_ && player_.state().alive;
     const auto promptDevice = config_.enableGamepad && gamepadConnected_
         ? input_.lastActiveDevice() : wkc::platform::InputDevice::KeyboardMouse;

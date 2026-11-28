@@ -26,6 +26,10 @@ The platform guides are currently written in Brazilian Portuguese.
 These are development builds, not a final release. You can switch languages
 in-game under `Settings → Language` / `Configurações → Idioma`.
 
+Press **F8** or choose **Weapon Demo** in the main menu to open the arena.
+Keys **1 through 7** equip the weapons listed on the HUD.
+To erase a campaign, open its slot under **Campaign** and confirm **Delete Save**.
+
 To report a bug or suggest an improvement, select `Send feedback` from the
 main menu or Settings during a run. Nothing is sent until you confirm. Only
 the category, your message, game version, and platform are submitted; saves

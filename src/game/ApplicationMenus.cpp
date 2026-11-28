@@ -364,7 +364,10 @@ void Application::processFrontendMenu()
         }
     } else menuAdjustmentRepeat_.reset();
     MenuCommand command = MenuCommand::None;
-    if (input_.wasKeyPressed(Key::Escape)
+    if (menuFlow_.page == MenuPage::Root && input_.wasKeyPressed(Key::F8)) {
+        command = MenuCommand::WeaponDemo;
+        play(gdp::audio::AudioEventKind::UiConfirm);
+    } else if (input_.wasKeyPressed(Key::Escape)
         || input_.wasGamepadButtonPressed(GamepadButton::East)) {
         menuAdjustmentRepeat_.reset();
         sliderDraggingRow_.reset();
@@ -409,9 +412,14 @@ void Application::processFrontendMenu()
         gameplay::closeSettingsMenu(settingsMenu_); (void)savePersistedSettings();
     } else if (command == MenuCommand::ExitGame) {
         gameplay::openExitConfirmation(exitConfirmation_);
-    } else if (command == MenuCommand::TestMode || command == MenuCommand::ContinueCampaign
+    } else if (command == MenuCommand::DeleteCampaignSave) {
+        menuFlow_.notice = deleteCampaignSave(menuFlow_.slot)
+            ? "SAVE DELETED" : "COULD NOT DELETE SAVE";
+    } else if (command == MenuCommand::TestMode || command == MenuCommand::WeaponDemo
+        || command == MenuCommand::ContinueCampaign
         || command == MenuCommand::NewCampaign || command == MenuCommand::StartSpeedrun || command == MenuCommand::BestSeed) {
         campaignCarryover_.reset(); campaignFloorEntry_.reset();
+        weaponDemo_ = command == MenuCommand::WeaponDemo;
         session_ = gameplay::SessionSystem{config_.worldSeed};
         bool accepted = false;
         if (command == MenuCommand::ContinueCampaign) {
@@ -421,7 +429,7 @@ void Application::processFrontendMenu()
                 checkpoint->runIndex, checkpoint->seedIndex, checkpoint->floor, checkpoint->difficulty);
             if (accepted) { config_.worldSeed = checkpoint->currentSeed; campaignCarryover_ = checkpoint->floorEntry; }
         } else {
-            auto mode = command == MenuCommand::TestMode ? gameplay::RunMode::TestMode
+            auto mode = command == MenuCommand::TestMode || weaponDemo_ ? gameplay::RunMode::TestMode
                 : command == MenuCommand::NewCampaign ? gameplay::RunMode::Campaign : gameplay::RunMode::Speedrun;
             accepted = session_.selectRunMode(mode);
             if (command == MenuCommand::NewCampaign) accepted = accepted && session_.selectDifficulty(menuFlow_.difficulty);

@@ -10627,7 +10627,19 @@ bool GdpRenderer::render(
         ? (hudPadding * 2) + (hudLineHeight * (bossTwoLines ? 2 : 1))
             + (6 * hudScale) : 0;
     const int topCornerOffset = showBoss ? bossPanelHeight + (3 * hudScale) : 0;
-    const int topRightLines = (topRightObjective ? 2 : 0)
+    const bool showDemoKeys = hud.visible && hud.weaponDemo
+        && hud.objective == ObjectiveRenderState::TestArena;
+    constexpr std::string_view demoFirstLine = "1 CARBINE  2 PISTOL  3 KNIFE  4 GRENADE";
+    constexpr std::string_view demoSecondLine = "5 SNIPER  6 SHOTGUN  7 SMG";
+    const float demoKeysScale = showDemoKeys
+        ? std::clamp(
+            (0.55F * static_cast<float>(width) / gameplayHudScale
+                - static_cast<float>(2 * hudPadding + hudMargin))
+                / static_cast<float>(std::max(bitmapTextWidth(demoFirstLine, 1),
+                    bitmapTextWidth(demoSecondLine, 1))),
+            1.0F, static_cast<float>(hudScale))
+        : static_cast<float>(hudScale);
+    const int topRightLines = (showDemoKeys ? 3 : topRightObjective ? 2 : 0)
         + (hud.visible && hud.runTimerVisible ? 1 : 0)
         + (hud.visible && hud.runTimerVisible && hud.speedrunMode
                 && hud.speedrunRecordVisible ? 1 : 0);
@@ -11828,7 +11840,7 @@ bool GdpRenderer::render(
     } else if (hud.objective == ObjectiveRenderState::ClearAmbush) {
         objectiveText = "CLEAR AMBUSH";
     } else if (hud.objective == ObjectiveRenderState::TestArena) {
-        objectiveText = "TEST ARENA";
+        objectiveText = showDemoKeys ? "WEAPON DEMO" : "TEST ARENA";
     } else if (hud.objective == ObjectiveRenderState::DefeatBoss) {
         objectiveText = "DEFEAT BOSS";
         objectiveColor = uiTheme.warning;
@@ -11877,6 +11889,8 @@ bool GdpRenderer::render(
             bitmapTextWidth(objectiveText, hudScale),
             bitmapTextWidth(timerText, hudScale),
             bitmapTextWidth(bestText, hudScale),
+            showDemoKeys ? bitmapTextWidth(demoFirstLine, demoKeysScale) : 0,
+            showDemoKeys ? bitmapTextWidth(demoSecondLine, demoKeysScale) : 0,
         }) + (hudPadding * 2);
         const int topRightX = std::max(hudMargin,
             width - hudMargin - topRightWidth);
@@ -11887,11 +11901,19 @@ bool GdpRenderer::render(
         int lineY = topRightY + topRightHeight - hudPadding - (7 * hudScale);
         const int textX = topRightX + hudPadding;
         if (!objectiveText.empty()) {
-            drawBitmapText(textX, lineY, hudScale, "OBJECTIVE",
-                uiTheme.mutedText);
-            lineY -= hudLineHeight;
+            if (!showDemoKeys) {
+                drawBitmapText(textX, lineY, hudScale, "OBJECTIVE",
+                    uiTheme.mutedText);
+                lineY -= hudLineHeight;
+            }
             drawBitmapText(textX, lineY, hudScale, objectiveText,
                 objectiveColor);
+            lineY -= hudLineHeight;
+        }
+        if (showDemoKeys) {
+            drawBitmapText(textX, lineY, demoKeysScale, demoFirstLine, uiTheme.mutedText);
+            lineY -= hudLineHeight;
+            drawBitmapText(textX, lineY, demoKeysScale, demoSecondLine, uiTheme.mutedText);
             lineY -= hudLineHeight;
         }
         if (!timerText.empty()) {

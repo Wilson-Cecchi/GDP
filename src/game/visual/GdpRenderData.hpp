@@ -767,6 +767,7 @@ struct HudRenderData {
     ObjectiveRenderState objective{ObjectiveRenderState::None};
     bool visible{false};
     bool flashlightOn{false};
+    bool weaponDemo{false};
     std::string interactBinding{"E"};
     std::string reloadBinding{"R"};
     std::string flashlightBinding{"F"};

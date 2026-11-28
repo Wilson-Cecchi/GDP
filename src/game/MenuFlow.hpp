@@ -11,13 +11,15 @@
 
 namespace gdp::game {
 enum class MenuPage : std::uint8_t {
-    Root, CampaignSlots, CampaignSlot, Difficulty, Overwrite, Speedrun, Leaderboard,
+    Root, CampaignSlots, CampaignSlot, Difficulty, Overwrite, DeleteSaveConfirmation,
+    Speedrun, Leaderboard,
     Settings, Display, Audio, Controls, KeyboardControls, GamepadControls,
     Bindings, MoreBindings, GamepadBindings, MoreGamepadBindings,
     FeedbackCategory, FeedbackCompose,
 };
 enum class MenuCommand : std::uint8_t {
-    None, TestMode, ContinueCampaign, NewCampaign, StartSpeedrun, BestSeed,
+    None, TestMode, WeaponDemo, ContinueCampaign, NewCampaign, DeleteCampaignSave,
+    StartSpeedrun, BestSeed,
     OpenSettings, CloseSettings, ExitGame,
 };
 struct CampaignSlotInfo {

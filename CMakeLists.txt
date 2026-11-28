@@ -376,6 +376,7 @@ add_executable(
     src/game/HudMap.cpp
     src/game/LaunchSeed.cpp
     src/game/PerformanceMonitor.cpp
+    src/game/TestArena.cpp
 )
 target_compile_definitions(gdp PRIVATE
     GDP_ENABLE_TEST_MODE=$<BOOL:${GDP_ENABLE_TEST_MODE}>
@@ -385,10 +386,6 @@ if(WIN32 AND GDP_WINDOWS_GUI_EXECUTABLE)
     set_target_properties(gdp PROPERTIES WIN32_EXECUTABLE TRUE)
     target_compile_definitions(gdp PRIVATE GDP_WINDOWS_GUI_EXECUTABLE=1)
 endif()
-if(GDP_ENABLE_TEST_MODE)
-    target_sources(gdp PRIVATE src/game/TestArena.cpp)
-endif()
-
 target_link_libraries(
     gdp
     PRIVATE
