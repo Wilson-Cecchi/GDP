@@ -42,7 +42,8 @@ int main(const int argc, const char* const argv[])
         std::string reason;
         const auto asset = gdp::game::visual::loadPlayerRigAsset(path,&reason);
         expect(asset.has_value(),reason.c_str());
-        const bool exosuit = path.filename() == "player_exosuit.isplayer";
+        const bool exosuit = path.filename() == "player_exosuit.isplayer"
+            || path.filename() == "player_final.isplayer";
         expect(asset->materialCount == (exosuit ? 8U : 6U)
             && asset->partCount == (exosuit ? 5U : 4U)
             && asset->meshes.size() == asset->materialCount*asset->partCount,
@@ -77,6 +78,17 @@ int main(const int argc, const char* const argv[])
             "Player rig clips do not change the rest pose");
         expect(!differs(rest,pistol),
             "primary back draw must not play when drawing the pistol");
+        for (const float airborne : {.5F, 1.0F}) {
+            const auto jump = gdp::game::visual::samplePlayerRigPalette(*asset,
+                {.visible=true,.airborneStrength=airborne},{});
+            expect(wkc::core::nearlyEqual(point(jump[0],{}),point(rest[0],{}),.001F)
+                && wkc::core::nearlyEqual(point(jump[3],{0,1.4F,0}),
+                    point(rest[3],{0,1.4F,0}),.001F),
+                "stationary jump adds a second world displacement to the body");
+            const wkc::core::Vec3 boot{.17F,.14F,0};
+            expect(!wkc::core::nearlyEqual(point(jump[11],boot),point(rest[11],boot),.01F),
+                "stationary jump no longer animates the legs");
+        }
         for (const auto role : {gdp::game::visual::HudWeaponRole::Carbine,
                  gdp::game::visual::HudWeaponRole::Pistol,
                  gdp::game::visual::HudWeaponRole::Knife}) {

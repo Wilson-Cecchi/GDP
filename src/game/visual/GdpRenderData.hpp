@@ -201,7 +201,8 @@ struct DroppedWeaponPose {
 };
 
 [[nodiscard]] DroppedWeaponPose sampleDroppedWeaponPose(
-    wkc::core::Seed visualSeed, PickupVisualRole role, float progress) noexcept;
+    wkc::core::Seed visualSeed, const wkc::core::Aabb& meshBounds,
+    float progress) noexcept;
 
 struct PropRenderData {
     wkc::core::Vec3 position{};
@@ -708,6 +709,7 @@ exitConfirmationSelectionAt(
 inline constexpr std::size_t maximumHudMapRooms = 32U;
 inline constexpr std::size_t maximumHudMapLinks = 64U;
 inline constexpr std::size_t maximumHudMapCorridorPoints = 8U;
+inline constexpr std::size_t maximumHudMapRoomOutlinePoints = 16U;
 
 enum class HudMapMarker : std::uint8_t {
     None,
@@ -725,6 +727,9 @@ struct HudMapRoom {
     wkc::core::Vec2 minimum{};
     wkc::core::Vec2 maximum{};
     HudMapMarker marker{HudMapMarker::None};
+    // World X/Z polygon, empty for rectangular rooms.
+    std::array<wkc::core::Vec2, maximumHudMapRoomOutlinePoints> outline{};
+    std::uint8_t outlineCount{0U};
 };
 
 struct HudMapLink {

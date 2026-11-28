@@ -322,6 +322,129 @@ bool CollisionWorld::canOccupy(
         && !overlapsSolid(feetPosition, collider);
 }
 
+bool CollisionWorld::navigationSegmentClear(const wkc::core::Vec3 start,
+    const wkc::core::Vec3 end, const CharacterCollider collider) const noexcept
+{
+    const wkc::core::Vec3 offset = end - start;
+    const float distance = std::sqrt(offset.x * offset.x + offset.z * offset.z);
+    if (!std::isfinite(distance)) {
+        return false;
+    }
+    if (distance <= 1.0e-6F) {
+        return canOccupy(end, collider);
+    }
+
+    constexpr float sampleSpacing = 0.18F;
+    const auto sampleCount = static_cast<std::size_t>(
+        std::ceil(distance / sampleSpacing));
+    const float samples = static_cast<float>(sampleCount);
+    const auto samplePosition = [start, offset, samples](const std::size_t sample) {
+        return start + offset * (static_cast<float>(sample) / samples);
+    };
+    if (!std::isfinite(start.y) || !std::isfinite(end.y)
+        || !std::isfinite(collider.radius) || collider.radius < 0.0F
+        || !std::isfinite(collider.height) || collider.height < 0.0F) {
+        for (std::size_t sample = 1U; sample <= sampleCount; ++sample) {
+            if (!canOccupy(samplePosition(sample), collider)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    const float minimumX = std::min(start.x, end.x);
+    const float maximumX = std::max(start.x, end.x);
+    const float minimumY = std::min(start.y, end.y);
+    const float maximumTop = std::max(start.y, end.y) + collider.height;
+    const float minimumZ = std::min(start.z, end.z);
+    const float maximumZ = std::max(start.z, end.z);
+    constexpr float horizontalMargin = 1.0e-4F;
+    const float radius = collider.radius + horizontalMargin;
+    bool fitsOneVolume = false;
+    bool fitsRectangle = false;
+    for (std::size_t index = 0U; index < walkableVolumes_.size(); ++index) {
+        const auto& volume = walkableVolumes_[index];
+        if (minimumX >= volume.minimum.x + radius
+            && maximumX <= volume.maximum.x - radius
+            && minimumZ >= volume.minimum.z + radius
+            && maximumZ <= volume.maximum.z - radius
+            && minimumY >= volume.minimum.y && maximumTop <= volume.maximum.y) {
+            fitsOneVolume = true;
+            if (index >= volumeOutlines_.size() || volumeOutlines_[index].empty()) {
+                fitsRectangle = true;
+                break;
+            }
+        }
+    }
+    const auto samplesInsideWalkable = [&] {
+        for (std::size_t sample = 1U; sample <= sampleCount; ++sample) {
+            if (!insideWalkable(samplePosition(sample), collider)) {
+                return false;
+            }
+        }
+        return true;
+    };
+    if (!fitsOneVolume && !samplesInsideWalkable()) {
+        return false;
+    }
+    bool walkableChecked = !fitsOneVolume || fitsRectangle;
+
+    // The axis interval includes every sample the circular collider might
+    // touch. The exact circular and vertical checks still run on those
+    // samples, with no scan of unrelated solids for each point.
+    const auto crossAxis = [](const float first, const float delta,
+                               const float minimum, const float maximum,
+                               float& entry, float& exit) {
+        if (std::abs(delta) <= 1.0e-7F) {
+            return first >= minimum && first <= maximum;
+        }
+        const float inverse = 1.0F / delta;
+        const float near = (minimum - first) * inverse;
+        const float far = (maximum - first) * inverse;
+        entry = std::max(entry, std::min(near, far));
+        exit = std::min(exit, std::max(near, far));
+        return entry <= exit;
+    };
+    for (const auto& solid : solids_) {
+        if (maximumTop <= solid.minimum.y || minimumY >= solid.maximum.y
+            || maximumX < solid.minimum.x - radius
+            || minimumX > solid.maximum.x + radius
+            || maximumZ < solid.minimum.z - radius
+            || minimumZ > solid.maximum.z + radius) {
+            continue;
+        }
+        float entry = 0.0F;
+        float exit = 1.0F;
+        if (!crossAxis(start.x, offset.x, solid.minimum.x - radius,
+                solid.maximum.x + radius, entry, exit)
+            || !crossAxis(start.z, offset.z, solid.minimum.z - radius,
+                solid.maximum.z + radius, entry, exit)) {
+            continue;
+        }
+        // Preserve the previous one-volume shortcut and check shaped volume
+        // boundaries whenever that shortcut cannot certify a clear edge.
+        if (!walkableChecked) {
+            if (!samplesInsideWalkable()) {
+                return false;
+            }
+            walkableChecked = true;
+        }
+        const auto first = std::max(std::size_t{1U},
+            static_cast<std::size_t>(std::floor(entry * samples)));
+        const auto last = std::min(sampleCount,
+            static_cast<std::size_t>(std::ceil(exit * samples)));
+        for (std::size_t sample = first; sample <= last; ++sample) {
+            const auto position = samplePosition(sample);
+            if (position.y + collider.height > solid.minimum.y
+                && position.y < solid.maximum.y
+                && overlapsHorizontally(position, collider, solid)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 bool CollisionWorld::insideWalkable(
     const wkc::core::Vec3 feetPosition,
     const CharacterCollider collider) const noexcept

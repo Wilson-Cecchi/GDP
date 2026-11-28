@@ -186,99 +186,6 @@ float planarDistanceSquared(
     return (x * x) + (z * z);
 }
 
-bool navigationSegmentClear(
-    const CollisionWorld& collisionWorld,
-    const wkc::core::Vec3 start,
-    const wkc::core::Vec3 end,
-    const CharacterCollider collider) noexcept
-{
-    const wkc::core::Vec3 offset = end - start;
-    const float distance = std::sqrt(
-        (offset.x * offset.x) + (offset.z * offset.z));
-    if (!std::isfinite(distance)) {
-        return false;
-    }
-    if (distance <= 1.0e-6F) {
-        return collisionWorld.canOccupy(end, collider);
-    }
-
-    // An eroded walkable AABB is convex. When the whole segment fits inside
-    // one such volume and its expanded segment misses every relevant solid,
-    // all intermediate occupancy samples are guaranteed to be clear.
-    if (std::isfinite(start.x) && std::isfinite(start.y)
-        && std::isfinite(start.z) && std::isfinite(end.x)
-        && std::isfinite(end.y) && std::isfinite(end.z)
-        && std::isfinite(collider.radius) && collider.radius >= 0.0F
-        && std::isfinite(collider.height) && collider.height >= 0.0F) {
-        constexpr float horizontalMargin = 1.0e-4F;
-        const float minimumX = std::min(start.x, end.x);
-        const float maximumX = std::max(start.x, end.x);
-        const float minimumY = std::min(start.y, end.y);
-        const float maximumY = std::max(start.y, end.y);
-        const float minimumZ = std::min(start.z, end.z);
-        const float maximumZ = std::max(start.z, end.z);
-        const float radius = collider.radius + horizontalMargin;
-        const bool fitsOneVolume = std::any_of(
-            collisionWorld.walkableVolumes().begin(),
-            collisionWorld.walkableVolumes().end(),
-            [&](const wkc::core::Aabb& volume) {
-                return minimumX >= volume.minimum.x + radius
-                    && maximumX <= volume.maximum.x - radius
-                    && minimumZ >= volume.minimum.z + radius
-                    && maximumZ <= volume.maximum.z - radius
-                    && minimumY >= volume.minimum.y
-                    && maximumY + collider.height <= volume.maximum.y;
-            });
-        if (fitsOneVolume) {
-            const auto crossesExpandedAxis = [](
-                const float first, const float last, const float minimum,
-                const float maximum, float& entry, float& exit) {
-                const float delta = last - first;
-                if (std::abs(delta) <= 1.0e-7F) {
-                    return first >= minimum && first <= maximum;
-                }
-                const float inverse = 1.0F / delta;
-                const float near = (minimum - first) * inverse;
-                const float far = (maximum - first) * inverse;
-                entry = std::max(entry, std::min(near, far));
-                exit = std::min(exit, std::max(near, far));
-                return entry <= exit;
-            };
-            const bool intersectsPossibleSolid = std::any_of(
-                collisionWorld.solids().begin(), collisionWorld.solids().end(),
-                [&](const wkc::core::Aabb& solid) {
-                    if (maximumY + collider.height <= solid.minimum.y
-                        || minimumY >= solid.maximum.y) {
-                        return false;
-                    }
-                    float entry = 0.0F;
-                    float exit = 1.0F;
-                    return crossesExpandedAxis(start.x, end.x,
-                               solid.minimum.x - radius,
-                               solid.maximum.x + radius, entry, exit)
-                        && crossesExpandedAxis(start.z, end.z,
-                               solid.minimum.z - radius,
-                               solid.maximum.z + radius, entry, exit);
-                });
-            if (!intersectsPossibleSolid) {
-                return true;
-            }
-        }
-    }
-
-    constexpr float sampleSpacing = 0.18F;
-    const std::size_t sampleCount = static_cast<std::size_t>(
-        std::ceil(distance / sampleSpacing));
-    for (std::size_t sample = 1U; sample <= sampleCount; ++sample) {
-        const float fraction = static_cast<float>(sample)
-            / static_cast<float>(sampleCount);
-        if (!collisionWorld.canOccupy(start + (offset * fraction), collider)) {
-            return false;
-        }
-    }
-    return true;
-}
-
 void appendNavigationCorner(
     std::vector<wkc::core::Vec3>& nodes,
     const CollisionWorld& collisionWorld,
@@ -308,7 +215,7 @@ std::optional<wkc::core::Vec3> navigationWaypoint(
         || !collisionWorld.canOccupy(target, collider)) {
         return std::nullopt;
     }
-    if (navigationSegmentClear(collisionWorld, start, target, collider)) {
+    if (collisionWorld.navigationSegmentClear(start, target, collider)) {
         return target;
     }
 
@@ -381,8 +288,8 @@ std::optional<wkc::core::Vec3> navigationWaypoint(
             visited[current] = true;
             for (std::size_t next = 1U; next < nodes.size(); ++next) {
                 if (visited[next] || next == current
-                    || !navigationSegmentClear(
-                        collisionWorld, nodes[current], nodes[next], collider)) {
+                    || !collisionWorld.navigationSegmentClear(
+                        nodes[current], nodes[next], collider)) {
                     continue;
                 }
                 const float edgeDistance = std::sqrt(
@@ -1452,8 +1359,8 @@ bool updateNeuralEnemy(
                         && planarDistanceSquared(start,
                             *motor->navigationWaypoint) < 0.01F)
                     || (motor->navigationWaypoint
-                        && !navigationSegmentClear(collisionWorld, start,
-                            *motor->navigationWaypoint, collider));
+                        && !collisionWorld.navigationSegmentClear(
+                            start, *motor->navigationWaypoint, collider));
                 if (stale) {
                     motor->navigationWaypoint = navigationWaypoint(
                         collisionWorld, start, target, collider, preferredSide);
@@ -1479,8 +1386,8 @@ bool updateNeuralEnemy(
                 travelDirection = {};
                 navigating = true;
                 reachedApproach = true;
-            } else if (approach && (pursuingWorker || !navigationSegmentClear(
-                    collisionWorld, start, *approach, collider))) {
+            } else if (approach && (pursuingWorker || !collisionWorld.navigationSegmentClear(
+                    start, *approach, collider))) {
                 travelDirection = steerAroundObstacle(*approach);
                 navigating = true;
             } else if (blockedApproach) {
@@ -1626,18 +1533,20 @@ EnemyDifficultyConfigs makeEnemyDifficultyConfigs(const float multiplier) noexce
 {
     const float safeMultiplier = std::clamp(
         std::isfinite(multiplier) ? multiplier : 1.0F, 0.5F, 2.0F);
+    const float movementMultiplier = 1.20F * safeMultiplier;
+    const float robotMovementMultiplier = 1.15F * safeMultiplier;
     EnemyDifficultyConfigs configs;
-    configs.worker.moveSpeed *= safeMultiplier;
+    configs.worker.moveSpeed *= movementMultiplier;
     configs.worker.attackDamage *= safeMultiplier;
-    configs.guard.moveSpeed *= safeMultiplier;
+    configs.guard.moveSpeed *= movementMultiplier;
     configs.guard.attackDamage *= safeMultiplier;
-    configs.officer.moveSpeed *= safeMultiplier;
+    configs.officer.moveSpeed *= movementMultiplier;
     configs.officer.attackDamage *= safeMultiplier;
-    configs.engineer.moveSpeed *= safeMultiplier;
+    configs.engineer.moveSpeed *= movementMultiplier;
     configs.engineer.attackDamage *= safeMultiplier;
-    configs.industrialRobot.longRangeMoveSpeed *= safeMultiplier;
-    configs.industrialRobot.pressureMoveSpeed *= safeMultiplier;
-    configs.industrialRobot.pursuitMoveSpeed *= safeMultiplier;
+    configs.industrialRobot.longRangeMoveSpeed *= robotMovementMultiplier;
+    configs.industrialRobot.pressureMoveSpeed *= robotMovementMultiplier;
+    configs.industrialRobot.pursuitMoveSpeed *= robotMovementMultiplier;
     configs.industrialRobot.longRangeDamage *= safeMultiplier;
     configs.industrialRobot.pressureDamage *= safeMultiplier;
     configs.industrialRobot.pursuitDamage *= safeMultiplier;

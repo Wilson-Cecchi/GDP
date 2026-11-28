@@ -30,6 +30,19 @@ PARTS = {
     "grenade": {0, 1},
 }
 
+RUNTIME_PROFILES = {
+    "pistol": (3200, 0.004),
+    "rifle": (3500, 0.005),
+    "shotgun": (4000, 0.005),
+    "sniper": (4000, 0.005),
+    "smg": (3200, 0.004),
+}
+
+SNIPER_SCOPE_RINGS = {
+    "Anel da ocular", "Anel de foco",
+    "Aro de proteção da lente", "Friso interno da lente",
+}
+
 
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -47,6 +60,28 @@ def material_id(material):
     return int(match.group(1))
 
 
+def simplify_runtime_detail(weapon, objects):
+    _, minimum_bevel = RUNTIME_PROFILES[weapon]
+    for obj in objects:
+        # Keep the full grip mesh used to compute hand contact in the game.
+        if obj.get("weapon_part") == 9:
+            continue
+        for modifier in obj.modifiers:
+            # Tiny bevels cost more triangles than the underlying fasteners,
+            # rail teeth and plate edges. Keep the large structural bevels.
+            if modifier.type == "BEVEL" and modifier.width < minimum_bevel - 1e-7:
+                modifier.show_viewport = False
+
+        dense_fastener = (weapon in {"pistol", "shotgun", "sniper"}
+                          and obj.name.startswith("Fixação")
+                          and len(obj.data.polygons) > 10)
+        pump_rib = weapon == "shotgun" and obj.name.startswith("Nervura móvel.")
+        scope_ring = weapon == "sniper" and obj.name in SNIPER_SCOPE_RINGS
+        if dense_fastener or pump_rib or scope_ring:
+            detail = obj.modifiers.new("Runtime detail", "DECIMATE")
+            detail.ratio = 0.60 if pump_rib else 0.55
+
+
 def export(weapon: str, output: Path):
     source = Path(bpy.data.filepath)
     if not source.is_file() or source.name != f"player_{weapon}.blend":
@@ -59,6 +94,9 @@ def export(weapon: str, output: Path):
                      key=lambda obj: obj.name)
     if not objects:
         raise ValueError("the Blender scene has no mesh objects")
+
+    if weapon in RUNTIME_PROFILES:
+        simplify_runtime_detail(weapon, objects)
 
     groups = defaultdict(lambda: {"vertices": [], "indices": [], "lookup": {}})
     depsgraph = bpy.context.evaluated_depsgraph_get()
@@ -112,6 +150,10 @@ def export(weapon: str, output: Path):
     triangles = sum(len(group["indices"]) // 3 for group in groups.values())
     if triangles == 0 or triangles > 50_000:
         raise ValueError(f"unexpected triangle count: {triangles}")
+    if weapon in RUNTIME_PROFILES:
+        budget, _ = RUNTIME_PROFILES[weapon]
+        if triangles >= budget:
+            raise ValueError(f"{weapon} has {triangles} triangles, expected fewer than {budget}")
 
     output.parent.mkdir(parents=True, exist_ok=True)
     temporary = output.with_name(output.name + ".tmp")

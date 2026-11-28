@@ -215,7 +215,8 @@ std::array<wkc::render::MeshData, playerBodyMaterialCount> makePlayerBodyMeshes(
     return meshes;
 }
 
-WeaponMaterialImages makeUsedPlayerBodyMaterialImages(const PlayerBodyMaterial material)
+WeaponMaterialImages makeUsedPlayerBodyMaterialImages(
+    const PlayerBodyMaterial material, const bool stealthFinish)
 {
     const bool cloth = material == PlayerBodyMaterial::Cloth;
     const bool reinforcement = material == PlayerBodyMaterial::Reinforcement;
@@ -227,10 +228,20 @@ WeaponMaterialImages makeUsedPlayerBodyMaterialImages(const PlayerBodyMaterial m
         image->rgba.resize(static_cast<std::size_t>(resolution*resolution*4));
     }
     for (int y = 0; y < resolution; ++y) for (int x = 0; x < resolution; ++x) {
-        const auto noise = static_cast<std::uint32_t>(x)*73856093U
+        auto noise = static_cast<std::uint32_t>(x)*73856093U
             ^ static_cast<std::uint32_t>(y)*19349663U;
+        // Break the correlation between neighbouring texels on the leather
+        // and padding. Their grain should stay even on broad pouch faces.
+        if (stealthFinish && !cloth) {
+            noise ^= noise >> 16U;
+            noise *= 0x7feb352dU;
+            noise ^= noise >> 15U;
+            noise *= 0x846ca68bU;
+            noise ^= noise >> 16U;
+        }
         const int grain = static_cast<int>((noise^(noise>>11U))&7U)-3;
-        const int weave = cloth || reinforcement ? ((x/2+y/2)%2 == 0 ? 3 : -3) : 0;
+        const int weave = cloth || (reinforcement && !stealthFinish)
+            ? ((x/2+y/2)%2 == 0 ? 3 : -3) : 0;
         const bool seam = cloth && (x%128 < 2 || (x%128 < 5 && y%9 < 4));
         const int tone = (cloth ? 110 : reinforcement ? 78 : leather ? 57 : 30)
             + grain + weave + (seam ? 14 : 0);

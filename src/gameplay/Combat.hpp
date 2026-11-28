@@ -12,6 +12,7 @@
 
 namespace gdp::gameplay {
 
+class PlayerGrenadeSystem;
 inline constexpr float enemyHitReactionDuration = 0.12F;
 inline constexpr float weakPointDamageMultiplier = 1.75F;
 
@@ -37,6 +38,7 @@ enum class ShotOutcome : std::uint8_t {
     Empty,
     Miss,
     ImpactWorld,
+    DetonatedGrenade,
     ImpactProp,
     Hit,
     Killed,
@@ -139,7 +141,8 @@ void updateEnemyHitReactions(
     gdp::entities::EntityManager& manager,
     float spreadScale = 1.0F,
     std::span<const std::uint32_t> additionalRoomIds = {},
-    float movementInaccuracyDegrees = 0.0F) noexcept;
+    float movementInaccuracyDegrees = 0.0F,
+    PlayerGrenadeSystem* grenades = nullptr) noexcept;
 
 // A knife strike independent of the selected firearm; shares knife cooldown
 // and upgrades with the equipped knife but never consumes firearm ammo.

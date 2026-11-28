@@ -1,6 +1,7 @@
 #include "gameplay/EnemyProjectile.hpp"
 
 #include "gameplay/Combat.hpp"
+#include "gameplay/PlayerGrenade.hpp"
 #include "gameplay/Props.hpp"
 #include "world/RoomFootprint.hpp"
 
@@ -165,7 +166,7 @@ void EnemyProjectileSystem::spawn(const std::span<const EnemyProjectile> shots)
 
 std::vector<EnemyProjectileEvent> EnemyProjectileSystem::update(
     const float step, Player& player, const CollisionWorld& world,
-    entities::EntityManager& enemies)
+    entities::EntityManager& enemies, PlayerGrenadeSystem* const grenades)
 {
     std::vector<EnemyProjectileEvent> events;
     if (!std::isfinite(step) || step <= 0.0F) {
@@ -201,23 +202,28 @@ std::vector<EnemyProjectileEvent> EnemyProjectileSystem::update(
         const float distance = wkc::core::length(displacement);
         const int samples = std::max(1, static_cast<int>(
             std::ceil(distance / 0.06F)));
+        const auto sampleDisplacement = displacement * (1.0F / static_cast<float>(samples));
+        const float sampleDistance = distance / static_cast<float>(samples);
+        const auto direction = wkc::core::normalized(displacement);
         bool finished = false;
         for (int sample = 1; sample <= samples; ++sample) {
-            const wkc::core::Vec3 next = shot.position
-                + displacement * (1.0F / static_cast<float>(samples));
+            const auto previous = shot.position;
+            const auto next = previous + sampleDisplacement;
             if (!projectileCanOccupy(next, world)) {
                 events.push_back({shot.source, shot.neural, false, true, false, 0.0F});
                 finished = true;
                 break;
             }
             shot.position = next;
-            shot.traveledDistance += distance / static_cast<float>(samples);
+            shot.traveledDistance += sampleDistance;
             for (const ProjectilePropBounds& candidate : propBounds) {
                 if (!containsPoint(candidate.bounds, next)) continue;
                 const entities::EntityId id = candidate.id;
                 const entities::PropData* prop
                     = enemies.findData<entities::PropData>(id);
-                if (prop == nullptr || prop->state == entities::PropState::Destroyed) {
+                const auto* entity = enemies.find(id);
+                if (entity == nullptr || prop == nullptr
+                    || prop->state == entities::PropState::Destroyed) {
                     continue;
                 }
                 const bool bossShot = [&] {
@@ -227,8 +233,10 @@ std::vector<EnemyProjectileEvent> EnemyProjectileSystem::update(
                         == entities::EnemyArchetype::IndustrialRobot;
                 }();
                 const float healthBefore = prop->health;
-                const PropDamageResult damage = bossShot
-                    ? damageProp(enemies, id, shot.damage) : PropDamageResult{};
+                const bool explosive = isExplosiveCanister(*entity, *prop);
+                const PropDamageResult damage = bossShot || explosive
+                    ? damageProp(enemies, id, explosive ? prop->health : shot.damage)
+                    : PropDamageResult{};
                 const entities::PropData* damagedProp
                     = enemies.findData<entities::PropData>(id);
                 const float healthAfter
@@ -241,6 +249,12 @@ std::vector<EnemyProjectileEvent> EnemyProjectileSystem::update(
                 break;
             }
             if (finished) break;
+            if (grenades != nullptr
+                && grenades->triggerByShot(previous, direction, sampleDistance, false)) {
+                events.push_back({shot.source, shot.neural, false, true, false, 0.0F});
+                finished = true;
+                break;
+            }
             for (const entities::EntityId id : enemyIds) {
                 if (id == shot.source) {
                     continue;

@@ -31,7 +31,7 @@ struct GrenadeViewmodelPose {
     const WeaponViewmodelRenderData& weapon) noexcept;
 
 [[nodiscard]] std::array<wkc::render::MeshData, playerHandsMaterialCount>
-makePlayerHandsMeshes(bool includeSupportHand = true);
+makePlayerHandsMeshes(bool includeSupportHand = true, bool includeSleeves = true);
 [[nodiscard]] WeaponMaterialImages makeUsedPlayerHandsMaterialImages(PlayerHandsMaterial material);
 // Weapon-local coordinates; the weapon's camera-relative root moves both.
 [[nodiscard]] PlayerHandsPose samplePlayerHandsPose(

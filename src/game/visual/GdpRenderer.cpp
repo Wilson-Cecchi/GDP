@@ -649,6 +649,7 @@ void main() {
     gl_Position = vec4((uOrigin + vLocal * uSize) / uViewport * 2.0 - 1.0, 0.0, 1.0);
 }
 )glsl";
+static_assert(maximumHudMapRoomOutlinePoints == 16U);
 constexpr std::string_view uiFragmentShader = R"glsl(#version 330 core
 in vec2 vLocal;
 uniform sampler2D uAtlas;
@@ -659,8 +660,27 @@ uniform vec2 uViewport;
 uniform vec3 uColor;
 uniform float uAlpha;
 uniform float uScopeRadius;
+uniform int uMapOutlineCount;
+uniform vec2 uMapOutline[16];
 out vec4 fragmentColor;
 void main() {
+    if (uUseFont == 3) {
+        // Even-odd fill leaves the cutouts of concave rooms empty.
+        bool inside = false;
+        vec2 previous = uMapOutline[uMapOutlineCount - 1];
+        for (int index = 0; index < uMapOutlineCount; ++index) {
+            vec2 next = uMapOutline[index];
+            if ((previous.y > vLocal.y) != (next.y > vLocal.y)) {
+                float x = mix(previous.x, next.x,
+                    (vLocal.y - previous.y) / (next.y - previous.y));
+                if (vLocal.x < x) inside = !inside;
+            }
+            previous = next;
+        }
+        if (!inside) discard;
+        fragmentColor = vec4(uColor, uAlpha);
+        return;
+    }
     if (uUseFont == 2) {
         // Pixel-space circle, independent of world scale/FOV and aspect ratio.
         vec2 p = gl_FragCoord.xy - uViewport * 0.5;
@@ -692,11 +712,14 @@ uniform int uPlayerSkinning;
 uniform mat4 uPlayerBones[36];
 uniform mat4 uView;
 uniform mat4 uProjection;
+uniform float uWeaponTextureScale;
 
 out vec3 vWorldPosition;
 out vec3 vNormal;
 out vec2 vUv;
 out vec3 vSurfaceSize;
+out vec3 vWeaponPosition;
+out vec3 vWeaponNormal;
 
 void main()
 {
@@ -739,6 +762,8 @@ void main()
     vNormal = normalize(mat3(model) * normal);
     vSurfaceSize = vec3(length(model[0].xyz), length(model[1].xyz),
         length(model[2].xyz));
+    vWeaponPosition = aPosition * vSurfaceSize * uWeaponTextureScale;
+    vWeaponNormal = aNormal;
     gl_Position = uProjection * uView * worldPosition;
 }
 )glsl";
@@ -777,6 +802,8 @@ in vec3 vWorldPosition;
 in vec3 vNormal;
 in vec2 vUv;
 in vec3 vSurfaceSize;
+in vec3 vWeaponPosition;
+in vec3 vWeaponNormal;
 
 uniform sampler2D uAlbedo;
 uniform sampler2D uNormalMap;
@@ -810,6 +837,10 @@ uniform int uLightBoundedToRoom[MAX_LIGHTS];
 uniform int uFlashlightEnabled;
 uniform vec3 uFlashlightPosition;
 uniform vec3 uFlashlightDirection;
+uniform int uFlashlightShadowEnabled;
+uniform sampler2D uFlashlightShadow;
+uniform mat4 uFlashlightShadowProjection;
+uniform vec3 uFlashlightShadowOrigin;
 const int MAX_SHADOW_OCCLUDERS = GDP_MAX_SHADOW_OCCLUDERS;
 #if !GDP_LOW_SPEC
 uniform int uShadowLightCount;
@@ -855,11 +886,48 @@ uniform float uWorkerPaintWear;
 uniform int uEyeHalo;
 uniform int uDetailedMaterial;
 uniform int uDetailedMaterialsEnabled;
+uniform int uPlayerSkinning;
+uniform int uStealthFinishPreview;
+// WeaponMaterial index plus one, followed by the suit's matte padding.
+// Zero preserves the shared scene shading.
+uniform int uWeaponFinish;
+const int WEAPON_COATED_STEEL = 1;
+const int WEAPON_BARE_STEEL = 2;
+const int WEAPON_POLYMER = 3;
+const int WEAPON_ACCENT_PAINT = 6;
+const int PLAYER_PADDING_FINISH = 7;
 uniform int uUseEmissionMap;
 uniform int uViewmodel;
 uniform vec3 uViewmodelLightDirection;
 
 out vec4 fragmentColor;
+
+float flashlightVisibility(float incidence)
+{
+    if (uFlashlightShadowEnabled == 0) return 1.0;
+    vec4 projected = uFlashlightShadowProjection * vec4(vWorldPosition, 1.0);
+    if (projected.w <= 0.0) return 1.0;
+    vec3 clip = projected.xyz / projected.w;
+    if (any(greaterThan(abs(clip), vec3(1.0)))) return 1.0;
+    vec2 uv = clip.xy * 0.5 + 0.5;
+    vec2 texel = 1.0 / vec2(textureSize(uFlashlightShadow, 0));
+    float bias = mix(0.035, 0.012, incidence);
+    float depth = (distance(vWorldPosition, uFlashlightShadowOrigin) - bias) / 14.0;
+    float visible = 0.0;
+    for (int y = 0; y < 2; ++y) {
+        for (int x = 0; x < 2; ++x) {
+            vec2 offset = (vec2(x, y) - vec2(0.5)) * texel;
+            visible += step(depth, texture(uFlashlightShadow, uv + offset).r);
+        }
+    }
+    return visible * 0.25;
+}
+
+vec4 sampleWeaponMaterial(sampler2D map, vec2 uvX, vec2 uvY, vec2 uvZ, vec3 weights)
+{
+    return texture(map, uvX) * weights.x + texture(map, uvY) * weights.y
+        + texture(map, uvZ) * weights.z;
+}
 
 mat3 cotangentFrame(vec3 normal, vec3 position, vec2 uv)
 {
@@ -1023,8 +1091,37 @@ void main()
         materialUv = clamp(1.0 - abs(mod(materialUv, 2.0) - 1.0),
             vec2(0.002), vec2(0.998));
     }
+    bool weaponMetal = uWeaponFinish == WEAPON_COATED_STEEL
+        || uWeaponFinish == WEAPON_BARE_STEEL || uWeaponFinish == WEAPON_ACCENT_PAINT;
+    bool weaponPolymer = uWeaponFinish == WEAPON_POLYMER;
+    bool matteEquipment = weaponPolymer || uWeaponFinish == PLAYER_PADDING_FINISH;
+    bool equipmentSurface = weaponMetal || matteEquipment;
+    vec3 weaponPosition = vWeaponPosition * 1.65;
+    vec2 weaponUvX = weaponPosition.zy;
+    vec2 weaponUvY = weaponPosition.xz + vec2(0.31, 0.53);
+    vec2 weaponUvZ = weaponPosition.xy + vec2(0.63, 0.11);
+    vec3 weaponWeights = vec3(0.0);
+    float weaponEdgeWear = 0.0;
     vec3 albedo;
-    if (uSecurityFloorVariation != 0) {
+    if (equipmentSurface) {
+        // Blend projections through rounded parts and bevels at constant scale.
+        vec3 axis = abs(vWeaponNormal);
+        axis /= max(length(axis), 1.0e-5);
+        weaponWeights = pow(axis, vec3(6.0));
+        weaponWeights /= max(dot(weaponWeights, vec3(1.0)), 1.0e-5);
+        vec4 finish = sampleWeaponMaterial(uAlbedo,
+            weaponUvX, weaponUvY, weaponUvZ, weaponWeights);
+        albedo = finish.rgb * uTint;
+        if (weaponMetal) {
+            float bevel = 1.0 - max(axis.x, max(axis.y, axis.z));
+            weaponEdgeWear = smoothstep(0.04, 0.29, bevel)
+                * smoothstep(0.41, 0.80, finish.a);
+            vec3 rubbed = uWeaponFinish == WEAPON_ACCENT_PAINT
+                ? (uStealthFinishPreview != 0 ? vec3(0.36, 0.38, 0.40) : vec3(0.60, 0.62, 0.64))
+                : clamp(albedo * 1.42 + vec3(0.055), vec3(0.0), vec3(1.0));
+            albedo = mix(albedo, rubbed, weaponEdgeWear * 0.62);
+        }
+    } else if (uSecurityFloorVariation != 0) {
         // The 2 m base panel keeps its physical size. Mirroring scatters its
         // wear marks while preserving the direction of its panel seams.
         vec2 cell = floor(vWorldPosition.xz / 2.0);
@@ -1185,7 +1282,14 @@ void main()
     float metalness = 0.0;
     float ambientOcclusion = 1.0;
 )glsl";
-    source += R"glsl(    if (uRackPart != 0) {
+    source += R"glsl(    if (equipmentSurface) {
+        roughness = uWeaponFinish == WEAPON_BARE_STEEL ? 0.39
+            : uWeaponFinish == WEAPON_COATED_STEEL ? 0.55
+            : matteEquipment ? 0.86 : 0.65;
+        metalness = uWeaponFinish == WEAPON_BARE_STEEL ? 0.89
+            : uWeaponFinish == WEAPON_COATED_STEEL ? 0.70
+            : matteEquipment ? 0.0 : 0.10;
+    } else if (uRackPart != 0) {
         roughness = 0.58;
         metalness = 0.12;
     } else if (uFurniturePart != 0) {
@@ -1231,14 +1335,29 @@ void main()
     }
 #if !GDP_LOW_SPEC
     if (uDetailedMaterial != 0 && uDetailedMaterialsEnabled != 0) {
-        vec3 tangentNormal = texture(uNormalMap, materialUv).xyz * 2.0 - 1.0;
-        normal = normalize(cotangentFrame(normal, vWorldPosition, materialUv) * tangentNormal);
-        vec3 material = texture(uMaterialMap, materialUv).rgb;
+        vec3 material;
+        if (equipmentSurface) {
+            vec3 normalX = texture(uNormalMap, weaponUvX).xyz * 2.0 - 1.0;
+            vec3 normalY = texture(uNormalMap, weaponUvY).xyz * 2.0 - 1.0;
+            vec3 normalZ = texture(uNormalMap, weaponUvZ).xyz * 2.0 - 1.0;
+            normal = normalize(
+                cotangentFrame(normal, vWorldPosition, weaponUvX) * normalX * weaponWeights.x
+                + cotangentFrame(normal, vWorldPosition, weaponUvY) * normalY * weaponWeights.y
+                + cotangentFrame(normal, vWorldPosition, weaponUvZ) * normalZ * weaponWeights.z);
+            material = sampleWeaponMaterial(uMaterialMap,
+                weaponUvX, weaponUvY, weaponUvZ, weaponWeights).rgb;
+        } else {
+            vec3 tangentNormal = texture(uNormalMap, materialUv).xyz * 2.0 - 1.0;
+            normal = normalize(cotangentFrame(normal, vWorldPosition, materialUv) * tangentNormal);
+            material = texture(uMaterialMap, materialUv).rgb;
+        }
         roughness = clamp(material.r, 0.08, 1.0);
         metalness = clamp(material.g, 0.0, 1.0);
         ambientOcclusion = clamp(material.b, 0.0, 1.0);
     }
 #endif
+    roughness = mix(roughness, 0.35, weaponEdgeWear * 0.55);
+    metalness = mix(metalness, 0.86, weaponEdgeWear * 0.66);
     vec3 roomAmbientColor = uAmbientColor;
     float roomAmbientIntensity = uAmbientIntensity;
     if (uViewmodel == 0) {
@@ -1324,14 +1443,14 @@ void main()
             result += albedo * (1.0 - metalness) * radiance * bounce;
         }
 #if GDP_LOW_SPEC
-        if ((uFurniturePart != 0 || uStructuralSteelMaterial != 0
+        if ((weaponMetal || uFurniturePart != 0 || uStructuralSteelMaterial != 0
                 || uHubFloorMaterial != 0
                 || uTechnicalSteelMaterial != 0
                 || uHubWallMaterial != 0)
             && diffuse > 0.0) {
 #else
         if (((uDetailedMaterial != 0 && uDetailedMaterialsEnabled != 0)
-                || uFurniturePart != 0 || uStructuralSteelMaterial != 0
+                || weaponMetal || uFurniturePart != 0 || uStructuralSteelMaterial != 0
                 || uHubFloorMaterial != 0
                 || uTechnicalSteelMaterial != 0
                 || uHubWallMaterial != 0)
@@ -1357,6 +1476,7 @@ void main()
                     ? mix(2.7, 0.40, roughness)
                 : uTechnicalSteelMaterial == 2
                     ? mix(3.4, 0.55, roughness)
+                : weaponMetal ? mix(1.8, 0.25, roughness)
                 : (uFurniturePart != 0 || uStructuralSteelMaterial != 0
                     || uTechnicalSteelMaterial != 0
                     || uHubWallMaterial != 0)
@@ -1378,8 +1498,13 @@ void main()
             float incidence = max(dot(normal, -beamDirection), 0.0);
             float falloff = 1.0 / (1.0 + 0.05 * beamDistance * beamDistance);
             float rangeFade = 1.0 - smoothstep(11.0, 14.0, beamDistance);
+            float visibility = cone > 0.0 && incidence > 0.0
+                ? flashlightVisibility(incidence) : 0.0;
+            // Keep the nearby suit readable at the edge of the beam.
+            float beamIntensity = uStealthFinishPreview != 0 && uPlayerSkinning != 0
+                ? 1.35 * (1.0 - 0.48 * metalness) : 5.5;
             result += albedo * vec3(0.90, 0.95, 1.0)
-                * cone * incidence * falloff * rangeFade * 5.5;
+                * cone * incidence * falloff * rangeFade * beamIntensity * visibility;
             if ((uFurniturePart != 0 || uStructuralSteelMaterial != 0
                     || uHubFloorMaterial != 0
                     || uTechnicalSteelMaterial != 0
@@ -1389,7 +1514,7 @@ void main()
                 float highlight = pow(max(dot(normal, halfway), 0.0),
                     mix(38.0, 7.0, roughness));
                 result += mix(vec3(0.035), albedo, metalness)
-                    * highlight * cone * incidence * falloff * rangeFade * 2.0;
+                    * highlight * cone * incidence * falloff * rangeFade * 2.0 * visibility;
             }
         }
     }
@@ -1405,16 +1530,28 @@ void main()
         // room lights are behind the player. It affects no world surfaces.
         vec3 fillDirection = normalize(uViewmodelLightDirection);
         float fill = max(dot(normal, fillDirection), 0.0);
-        result += albedo * (0.14 + 0.29 * fill);
-#if !GDP_LOW_SPEC
-        if (uDetailedMaterial != 0 && uDetailedMaterialsEnabled != 0) {
+        if (weaponMetal || weaponPolymer) {
             vec3 halfway = normalize(fillDirection + viewDirection);
             float reflection = pow(max(dot(normal, halfway), 0.0),
-                mix(30.0, 6.0, roughness));
-            result += mix(vec3(0.035), albedo, metalness)
-                * reflection * (1.0 - roughness) * 1.15;
-        }
+                mix(65.0, 10.0, roughness));
+            float grazing = pow(1.0 - clamp(dot(normal, viewDirection), 0.0, 1.0), 3.0);
+            vec3 reflectance = mix(vec3(0.035), albedo, metalness);
+            float broadReflection = metalness * (0.17 + 0.23 * fill + 0.32 * grazing);
+            result += albedo * (0.18 + 0.31 * fill) * (1.0 - 0.30 * metalness)
+                + reflectance * (broadReflection
+                    + reflection * mix(2.0, 0.32, roughness));
+        } else {
+            result += albedo * (0.14 + 0.29 * fill);
+#if !GDP_LOW_SPEC
+            if (uDetailedMaterial != 0 && uDetailedMaterialsEnabled != 0) {
+                vec3 halfway = normalize(fillDirection + viewDirection);
+                float reflection = pow(max(dot(normal, halfway), 0.0),
+                    mix(30.0, 6.0, roughness));
+                result += mix(vec3(0.035), albedo, metalness)
+                    * reflection * (1.0 - roughness) * 1.15;
+            }
 #endif
+        }
     }
     float emissiveMask = uUseEmissionMap != 0
         ? texture(uEmissionMap, materialUv).r
@@ -1608,6 +1745,76 @@ wkc::core::Mat4 basisMatrix(
     return result;
 }
 
+constexpr std::size_t playerChestBoneIndex = 3U;
+
+struct PlayerRigBodyPresentation {
+    PlayerRigPalette palette;
+    wkc::core::Mat4 model;
+};
+
+PlayerRigBodyPresentation samplePlayerRigBodyPresentation(const PlayerRigAsset& asset,
+    const PlayerBodyRenderData& body, const WeaponViewmodelRenderData& weapon,
+    wkc::core::Mat4 bodyRoot, const bool finalPreview)
+{
+    auto palette = samplePlayerRigPalette(asset, body, weapon);
+    if (finalPreview) {
+        // Keep the camera ahead of the armored chest while looking down.
+        const float pitch = std::isfinite(body.pitchDegrees) ? body.pitchDegrees : 0.0F;
+        const float lookDown = std::clamp((-pitch - 8.0F) / 60.0F, 0.0F, 1.0F);
+        const float lean = lookDown * lookDown * (3.0F - 2.0F * lookDown);
+        const float crouch = std::isfinite(body.crouchAmount)
+            ? std::clamp(body.crouchAmount, 0.0F, 1.0F) : 0.0F;
+        bodyRoot = bodyRoot * wkc::core::translationMatrix(
+            {0.0F, -0.16F * crouch, (0.06F + 0.10F * lean) * (1.0F - crouch)});
+        constexpr std::size_t spineBone = 2U;
+        constexpr std::size_t neckBone = 4U;
+        // The authored crouch barely lowers the old chest bone. Hinge the
+        // upper torso at the waist so the mount actually follows the lowered
+        // eye height, without dragging the pelvis or boots through the floor.
+        const wkc::core::Vec3 waist{0.0F, 1.02F, 0.06F};
+        const auto crouchBend = wkc::core::translationMatrix(
+                waist + wkc::core::Vec3{0.0F, -0.22F * crouch, 0.10F * crouch})
+            * wkc::core::rotationXMatrix(-0.29F * crouch)
+            * wkc::core::translationMatrix(waist * -1.0F);
+        for (const auto bone : {spineBone, playerChestBoneIndex, neckBone}) {
+            palette[bone] = crouchBend * palette[bone];
+        }
+        palette[spineBone] = wkc::core::translationMatrix(
+            {0.0F, 0.0F, 0.035F + 0.075F * lean}) * palette[spineBone];
+        palette[playerChestBoneIndex] = wkc::core::translationMatrix(
+            {0.0F, 0.0F, 0.075F + 0.145F * lean}) * palette[playerChestBoneIndex];
+    }
+    return {palette, bodyRoot * wkc::core::scaleMatrix({1.0F, 0.90F, 1.0F})};
+}
+
+struct PlayerFlashlightPresentation {
+    wkc::core::Mat4 bracket;
+    wkc::core::Mat4 head;
+    wkc::core::Vec3 lens;
+    wkc::core::Vec3 direction;
+};
+
+PlayerFlashlightPresentation samplePlayerFlashlightPresentation(
+    const PlayerRigBodyPresentation& body, const CameraData camera)
+{
+    using namespace wkc::core;
+    const Mat4 bracket = body.model * body.palette[playerChestBoneIndex]
+        * translationMatrix({-0.155F, 1.49F, -0.263F});
+    const Vec3 pivot{bracket.elements[12], bracket.elements[13], bracket.elements[14]};
+    // The joint follows the aim and converges at room distance. Both the
+    // shaded optic and the cone use the same pivot and local face offset.
+    const Vec3 target = camera.position + normalized(camera.forward) * 8.0F;
+    const Vec3 direction = normalized(target - pivot);
+    Vec3 right = normalized(cross(direction, {0.0F, 1.0F, 0.0F}));
+    if (length(right) <= 1.0e-6F) {
+        right = normalized({bracket.elements[0], bracket.elements[1], bracket.elements[2]});
+    }
+    const Vec3 up = normalized(cross(right, direction));
+    const Mat4 head = translationMatrix(pivot) * basisMatrix(right, up, direction * -1.0F);
+    constexpr float lensFromPivot = 0.098F;
+    return {bracket, head, pivot + direction * lensFromPivot, direction};
+}
+
 class ScopedGpuTimer {
 public:
     explicit ScopedGpuTimer(wkc::render::GpuTimer& timer) noexcept
@@ -1693,6 +1900,7 @@ bool GdpRenderer::initialize(const int width, const int height)
     for (std::size_t role = 0; role < weaponRoleCount; ++role) {
         const auto meshes = makeWeaponViewmodelMeshes(
             static_cast<HudWeaponRole>(role));
+        weaponBounds_[role] = weaponViewmodelBounds(meshes);
         for (std::size_t material = 0; material < weaponMaterialCount; ++material) {
             if (!meshes[material].vertices.empty()
                 && !weaponMeshes_[role][material].upload(gl_, meshes[material])) {
@@ -1708,11 +1916,22 @@ bool GdpRenderer::initialize(const int width, const int height)
                     && !weaponPartMeshes_[role][part][material].upload(gl_, parts[part][material]))
                     return false;
     }
+    const char* const finishPreview = std::getenv("GDP_WEAPON_MATERIAL_PREVIEW");
+    const char* const stealthPreview = std::getenv("GDP_STEALTH_MATERIAL_PREVIEW");
+    constexpr bool useReleaseVisuals = GDP_ENABLE_TEST_MODE == 0;
+    const bool useMachinedPreview
+        = finishPreview != nullptr && std::string_view{finishPreview} == "1";
+    stealthFinishPreview_ = stealthPreview != nullptr
+        ? std::string_view{stealthPreview} == "1"
+        : useReleaseVisuals && !useMachinedPreview;
+    weaponFinishPreview_ = stealthFinishPreview_ || useMachinedPreview;
     for (std::size_t material = 0; material < weaponMaterialCount; ++material) {
-        const WeaponMaterialImages images = makeUsedWeaponMaterialImages(
-            static_cast<WeaponMaterial>(material));
+        const auto type = static_cast<WeaponMaterial>(material);
+        const WeaponMaterialImages images = weaponFinishPreview_
+            ? makeMachinedWeaponMaterialImages(type, stealthFinishPreview_)
+            : makeUsedWeaponMaterialImages(type);
         WeaponGpuMaterial& gpuMaterial = weaponMaterials_[material];
-        const auto sharedPaint = material == static_cast<std::size_t>(WeaponMaterial::AccentPaint)
+        const auto sharedPaint = !weaponFinishPreview_ && type == WeaponMaterial::AccentPaint
             ? loadVisualImage("models/worker_reference/worker_paint_albedo.png")
             : std::nullopt;
         if (!gpuMaterial.albedo.upload(gl_, sharedPaint ? *sharedPaint : images.albedo,
@@ -1771,24 +1990,32 @@ bool GdpRenderer::initialize(const int width, const int height)
     }
     const auto playerMeshes = makePlayerBodyMeshes();
     for (std::size_t material = 0; material < playerBodyMaterialCount; ++material) {
-        const auto images = makeUsedPlayerBodyMaterialImages(static_cast<PlayerBodyMaterial>(material));
+        const auto images = makeUsedPlayerBodyMaterialImages(
+            static_cast<PlayerBodyMaterial>(material), stealthFinishPreview_);
         auto& gpu = playerBodyMaterials_[material];
         if (!playerBodyMeshes_[material].upload(gl_, playerMeshes[material])
             || !gpu.albedo.upload(gl_, images.albedo, wkc::render::TextureSampling::Trilinear)
             || !gpu.normal.upload(gl_, images.normal, wkc::render::TextureSampling::Trilinear)
             || !gpu.properties.upload(gl_, images.properties, wkc::render::TextureSampling::Trilinear)) return false;
     }
+    const char* const finalPreview = std::getenv("GDP_PLAYER_FINAL_PREVIEW");
     const char* const exosuitPreview = std::getenv("GDP_PLAYER_EXOSUIT_PREVIEW");
     const char* const legacyRigPreview = std::getenv("GDP_PLAYER_RIG_PREVIEW");
     const bool useExosuit = exosuitPreview != nullptr
         && std::string_view{exosuitPreview} == "1";
-    playerRigPreview_ = useExosuit || (legacyRigPreview != nullptr
-        && std::string_view{legacyRigPreview} == "1");
+    const bool useLegacyRig = legacyRigPreview != nullptr
+        && std::string_view{legacyRigPreview} == "1";
+    const bool useFinal = finalPreview != nullptr
+        ? std::string_view{finalPreview} == "1"
+        : useReleaseVisuals && !useExosuit && !useLegacyRig;
+    playerFinalPreview_ = useFinal;
+    playerRigPreview_ = useFinal || useExosuit || useLegacyRig;
     if (playerRigPreview_) {
         const char* const basePath = SDL_GetBasePath();
         const std::filesystem::path base = basePath != nullptr
             ? std::filesystem::path{basePath} : std::filesystem::path{};
-        const std::filesystem::path relative = useExosuit
+        const std::filesystem::path relative = useFinal
+            ? "models/player_final/player_final.isplayer" : useExosuit
             ? "models/player_exosuit/player_exosuit.isplayer"
             : "models/player_rig/player_rig.isplayer";
         const std::array candidates{
@@ -1812,41 +2039,86 @@ bool GdpRenderer::initialize(const int width, const int height)
                 "Cannot load Player Blender preview: " + reason);
             return false;
         }
+        if (useFinal) {
+            constexpr std::string_view flashlightFile =
+                "models/player_flashlight/player_flashlight.isemesh";
+            const std::array flashlightPaths{
+                base / "visual" / flashlightFile,
+                base / "../Resources/visual" / flashlightFile,
+                std::filesystem::path{"assets/visual"} / flashlightFile,
+            };
+            for (const auto& path : flashlightPaths) {
+                std::error_code error;
+                if (!std::filesystem::exists(path, error)) continue;
+                const auto model = loadEnemyModelAsset(path, &reason);
+                if (!model || model->submeshes.size() != playerFlashlightMeshes_.size()) {
+                    wkc::core::log(wkc::core::LogLevel::Error,
+                        "Invalid Player flashlight model " + path.string() + " " + reason);
+                    return false;
+                }
+                for (const auto& part : model->submeshes) {
+                    if (part.partId > 1U || part.materialId > 2U
+                        || (part.partId == 0U && part.materialId != 0U)) {
+                        return false;
+                    }
+                    const std::size_t slot = part.partId == 0U ? 0U : 1U + part.materialId;
+                    auto& mesh = playerFlashlightMeshes_[slot];
+                    if (mesh.isValid() || !mesh.upload(gl_, part.mesh)) return false;
+                }
+                wkc::core::log(wkc::core::LogLevel::Info,
+                    "Loaded Player flashlight " + path.string());
+                break;
+            }
+        }
         constexpr std::array<std::array<std::uint8_t,3U>,playerExosuitMaterialCount> colors{{
             {100U,105U,110U}, {119U,121U,124U}, {78U,82U,86U},
             {63U,67U,72U}, {130U,135U,140U}, {43U,47U,52U},
             {214U,87U,16U}, {14U,174U,238U},
         }};
+        constexpr std::array<std::array<std::uint8_t,3U>,playerExosuitMaterialCount> finalColors{{
+            {55U,58U,61U}, {90U,79U,67U}, {67U,69U,71U},
+            {74U,62U,50U}, {111U,108U,104U}, {37U,39U,42U},
+            {214U,87U,16U}, {14U,174U,238U},
+        }};
+        const auto& palette = useFinal ? finalColors : colors;
         for (std::size_t material = 0; material < playerRigAsset_->materialCount; ++material) {
+            // The stealth suit binds shared weapon and garment maps at draw time.
+            if (stealthFinishPreview_ && material < 7U) continue;
             wkc::render::ImageData albedo;
-            if (useExosuit && material == 6U) {
+            if (useFinal && material == 0U) {
+                albedo = makeUsedPlayerHandsMaterialImages(PlayerHandsMaterial::Cloth).albedo;
+            } else if ((useFinal || useExosuit) && material == 6U) {
                 const auto paint = loadVisualImage(
                     "models/worker_reference/worker_paint_albedo.png");
                 if (!paint) return false;
                 albedo = *paint;
             } else {
                 albedo.width = albedo.height = 1;
-                albedo.rgba = {colors[material][0],colors[material][1],
-                    colors[material][2],255U};
+                albedo.rgba = {palette[material][0],palette[material][1],
+                    palette[material][2],255U};
             }
             if (!playerRigAlbedo_[material].upload(gl_,albedo)) return false;
         }
         for (std::size_t part = 0; part < playerRigAsset_->partCount; ++part) {
             for (std::size_t material = 0; material < playerRigAsset_->materialCount; ++material) {
                 const auto meshIndex = part*playerRigAsset_->materialCount+material;
-                if (playerRigAsset_->meshes[meshIndex].indices.empty()) continue;
-                if (!playerRigMeshes_[meshIndex].upload(gl_,
-                        playerRigAsset_->meshes[meshIndex])) return false;
+                auto& mesh = playerRigAsset_->meshes[meshIndex];
+                if (mesh.indices.empty()) continue;
+                if (useFinal && part == 0U) mesh.backfaceCullingSafe = true;
+                if (!playerRigMeshes_[meshIndex].upload(gl_, mesh)) return false;
             }
         }
     }
-    const auto handsMeshes = makePlayerHandsMeshes();
-    const auto singleHandMeshes = makePlayerHandsMeshes(false);
+    // The final preview draws the Blender sleeves and uses the articulated
+    // viewmodel gloves for weapon contacts and individual finger movement.
+    const auto handsMeshes = makePlayerHandsMeshes(true, !playerFinalPreview_);
+    const auto singleHandMeshes = makePlayerHandsMeshes(false, !playerFinalPreview_);
     for (std::size_t i = 0; i < playerHandsMaterialCount; ++i) {
         const auto images = makeUsedPlayerHandsMaterialImages(static_cast<PlayerHandsMaterial>(i));
         auto& gpu = playerHandsMaterials_[i];
-        if (!playerHandsMeshes_[i].upload(gl_, handsMeshes[i])
-            || !playerSingleHandMeshes_[i].upload(gl_, singleHandMeshes[i])
+        if ((!handsMeshes[i].indices.empty() && !playerHandsMeshes_[i].upload(gl_, handsMeshes[i]))
+            || (!singleHandMeshes[i].indices.empty()
+                && !playerSingleHandMeshes_[i].upload(gl_, singleHandMeshes[i]))
             || !gpu.albedo.upload(gl_, images.albedo, wkc::render::TextureSampling::Trilinear)
             || !gpu.normal.upload(gl_, images.normal, wkc::render::TextureSampling::Trilinear)
             || !gpu.properties.upload(gl_, images.properties, wkc::render::TextureSampling::Trilinear)) return false;
@@ -3205,6 +3477,22 @@ bool GdpRenderer::render(
         && hud.objective != ObjectiveRenderState::Victory
         && hud.objective != ObjectiveRenderState::Defeat;
     const float scopeStrength = scopeAllowed ? sniperScopeStrength(weaponViewmodel) : 0.0F;
+    const bool bodyVisible = playerBody.visible && !hud.mainMenu
+        && hud.objective != ObjectiveRenderState::Victory
+        && hud.objective != ObjectiveRenderState::Defeat;
+    std::optional<PlayerBodyPose> bodyPose;
+    std::optional<PlayerRigBodyPresentation> rigBody;
+    std::optional<PlayerFlashlightPresentation> flashlight;
+    if (bodyVisible) {
+        bodyPose = samplePlayerBodyPose(playerBody);
+        if (playerRigPreview_ && playerRigAsset_) {
+            rigBody = samplePlayerRigBodyPresentation(*playerRigAsset_,
+                playerBody, weaponViewmodel, bodyPose->root, playerFinalPreview_);
+            if (playerFinalPreview_ && playerFlashlightMeshes_[0].isValid()) {
+                flashlight = samplePlayerFlashlightPresentation(*rigBody, camera);
+            }
+        }
+    }
     const int renderScalePercent = std::clamp(
         static_cast<int>(hud.worldRenderScalePercent), 50, 150);
     const int renderWidth = std::max(1, (width * renderScalePercent) / 100);
@@ -3223,6 +3511,10 @@ bool GdpRenderer::render(
         && !hud.mainMenu
         && hud.geometryShadowLightBudget > 0U
         && hud.graphicsQuality >= HudGraphicsQuality::Medium;
+    bool renderFlashlightShadow = flashlight && lighting.flashlightEnabled
+        && hud.geometryShadowLightBudget > 0U;
+    constexpr unsigned flashlightShadowUnit = 13U;
+    constexpr float flashlightFarPlane = 14.0F;
     activeShaderPath_ = selectRendererShaderPath(
         hud.detailedMaterials || geometryShadowsActive, lightCount,
         shadowLightCount, shadowOccluderCount);
@@ -3268,6 +3560,15 @@ bool GdpRenderer::render(
     } else {
         shadowCubeCount_ = 0U;
     }
+    if (renderFlashlightShadow) {
+        const int size = hud.graphicsQuality >= HudGraphicsQuality::High ? 512 : 256;
+        if (flashlightShadowMap_.size() != size) flashlightShadowReady_ = false;
+        if (!flashlightShadowMap_.resize(gl_, size)) {
+            reportAllocationFailure("Flashlight shadow map");
+            renderFlashlightShadow = false;
+        }
+    }
+    const bool collectShadowCasters = geometryShadowsActive || renderFlashlightShadow;
     textureBindings_.beginFrame();
     meshBindings_.beginFrame();
     backfaceCulling_.beginFrame();
@@ -3294,6 +3595,11 @@ bool GdpRenderer::render(
     shader.setInt(gl_, "uTechnicalDetailAlbedo", 12);
     shader.setInt(gl_, "uUseEmissionMap", 0);
     shader.setInt(gl_, "uViewmodel", 0);
+    shader.setInt(gl_, "uWeaponFinish", 0);
+    shader.setInt(gl_, "uStealthFinishPreview", stealthFinishPreview_ ? 1 : 0);
+    if (weaponFinishPreview_) {
+        shader.setFloat(gl_, "uWeaponTextureScale", 1.0F);
+    }
     shader.setFloat(gl_, "uPropIndirectFill", 0.0F);
     shader.setFloat(gl_, "uOpacity", 1.0F);
     shader.setInt(gl_, "uPlayerBodyFade", 0);
@@ -3344,8 +3650,25 @@ bool GdpRenderer::render(
     shader.setInt(gl_, "uLightCount", static_cast<int>(lightCount));
     shader.setInt(gl_, "uFlashlightEnabled",
         lighting.flashlightEnabled ? 1 : 0);
-    shader.setVec3(gl_, "uFlashlightPosition", lighting.flashlightPosition);
-    shader.setVec3(gl_, "uFlashlightDirection", lighting.flashlightDirection);
+    shader.setVec3(gl_, "uFlashlightPosition",
+        flashlight ? flashlight->lens : lighting.flashlightPosition);
+    shader.setVec3(gl_, "uFlashlightDirection",
+        flashlight ? flashlight->direction : lighting.flashlightDirection);
+    // The world pass consumes depth prepared at the end of the preceding
+    // frame. Keep its world projection together with the matching light pose.
+    const bool useFlashlightShadow = renderFlashlightShadow && flashlightShadowReady_
+        && wkc::core::length(flashlight->lens - flashlightShadowOrigin_) < 0.50F
+        && wkc::core::dot(flashlight->direction, flashlightShadowDirection_) > 0.94F;
+    shader.setInt(gl_, "uFlashlightShadowEnabled", useFlashlightShadow ? 1 : 0);
+    shader.setInt(gl_, "uFlashlightShadow", static_cast<int>(flashlightShadowUnit));
+    if (useFlashlightShadow) {
+        const auto binding = textureBindings_.prepare(
+            flashlightShadowUnit, flashlightShadowMap_.texture());
+        if (binding.activateUnit) gl_.activeTexture(GL_TEXTURE0 + flashlightShadowUnit);
+        if (binding.bindTexture) glBindTexture(GL_TEXTURE_2D, flashlightShadowMap_.texture());
+        shader.setMat4(gl_, "uFlashlightShadowProjection", flashlightShadowProjection_);
+        shader.setVec3(gl_, "uFlashlightShadowOrigin", flashlightShadowOrigin_);
+    }
     shader.setVec3(gl_, "uAmbientColor", ambientColor);
     shader.setFloat(gl_, "uAmbientIntensity", lighting.ambientIntensity);
     static_assert(maxRenderedAmbientRegions == 16U);
@@ -7468,7 +7791,7 @@ bool GdpRenderer::render(
         return true;
     };
 
-    if (geometryShadowsActive) {
+    if (collectShadowCasters) {
         for (const SurfaceCommand& command : surfaceCommands) {
             if (command.castsShadow) {
                 shadowCasters.push_back({command.mesh ? command.mesh : &box_,
@@ -7559,7 +7882,7 @@ bool GdpRenderer::render(
                 = wkc::core::translationMatrix(position)
                     * wkc::core::scaleMatrix(scale);
             shader.setMat4(gl_, "uModel", model);
-            if (geometryShadowsActive && castsShadow)
+            if (collectShadowCasters && castsShadow)
                 shadowCasters.push_back({&box_, model});
             if (steel) structuralColumnTextures_[1U].bind(gl_, textureBindings_);
             else solidColorTexture_.bind(gl_, textureBindings_);
@@ -7837,18 +8160,60 @@ bool GdpRenderer::render(
         }
     }
 
+    const auto bindSurfaceTextures = [&](const WeaponGpuMaterial& gpu) {
+        gpu.albedo.bind(gl_, textureBindings_, 0U);
+        gpu.normal.bind(gl_, textureBindings_, 1U);
+        gpu.properties.bind(gl_, textureBindings_, 2U);
+    };
+    const auto bindWeaponTextures = [&](const WeaponMaterial material) {
+        const auto index = static_cast<std::size_t>(material);
+        bindSurfaceTextures(weaponMaterials_[index]);
+        if (weaponFinishPreview_) {
+            shader.setInt(gl_, "uWeaponFinish", static_cast<int>(index) + 1);
+        }
+    };
+    const auto bindPlayerRigTextures = [&](const std::size_t material) {
+        constexpr std::size_t plate = 4U;
+        constexpr std::size_t paintedPlate = 6U;
+        constexpr std::size_t visor = 7U;
+        shader.setInt(gl_, "uWeaponFinish", 0);
+        shader.setVec3(gl_, "uTint", {1.0F, 1.0F, 1.0F});
+        shader.setFloat(gl_, "uEmissiveStrength",
+            material == visor ? (stealthFinishPreview_ ? 0.56F : 1.6F) : 0.0F);
+        if (!stealthFinishPreview_ || material == visor) {
+            shader.setInt(gl_, "uDetailedMaterial", 0);
+            playerRigAlbedo_[material].bind(gl_, textureBindings_, 0U);
+            return;
+        }
+        shader.setInt(gl_, "uDetailedMaterial", 1);
+        if (material == plate || material == paintedPlate) {
+            bindWeaponTextures(material == plate
+                ? WeaponMaterial::CoatedSteel : WeaponMaterial::AccentPaint);
+            shader.setVec3(gl_, "uTint", material == plate
+                ? wkc::core::Vec3{0.57F, 0.59F, 0.61F}
+                : wkc::core::Vec3{0.82F, 0.84F, 0.86F});
+            return;
+        }
+        if (material == 0U) {
+            bindSurfaceTextures(playerHandsMaterials_[static_cast<std::size_t>(
+                PlayerHandsMaterial::Cloth)]);
+            shader.setVec3(gl_, "uTint", {0.76F, 0.77F, 0.78F});
+            return;
+        }
+        const auto cloth = material == 2U ? PlayerBodyMaterial::Reinforcement
+            : material == 5U ? PlayerBodyMaterial::Rubber : PlayerBodyMaterial::Leather;
+        bindSurfaceTextures(playerBodyMaterials_[static_cast<std::size_t>(cloth)]);
+        // Body UVs project a single plane and collapse on the pouch tops.
+        constexpr int paddingFinish = static_cast<int>(WeaponMaterial::Count) + 1;
+        shader.setInt(gl_, "uWeaponFinish", paddingFinish);
+        const float fabricShade = material == 1U ? 0.90F : 0.78F;
+        shader.setVec3(gl_, "uTint", {fabricShade, fabricShade, fabricShade});
+    };
     // The world projectile and first-person viewmodel use the same mesh,
     // proportions, tint and material. Only their transforms differ.
     const auto drawGrenadeModel = [&](const wkc::core::Mat4& root,
                                       const wkc::core::Vec3 center,
                                       const bool pinAttached) {
-        const auto bindMaterial = [&](const WeaponMaterial material) {
-            const auto& gpu = weaponMaterials_[static_cast<std::size_t>(material)];
-            gpu.albedo.bind(gl_, textureBindings_, 0U);
-            gpu.normal.bind(gl_, textureBindings_, 1U);
-            gpu.properties.bind(gl_, textureBindings_, 2U);
-            shader.setInt(gl_, "uDetailedMaterial", 1);
-        };
         const auto roundedPiece = [&](const wkc::core::Vec3 offset,
                                       const wkc::core::Vec3 scale,
                                       const wkc::core::Vec3 tint) {
@@ -7861,6 +8226,7 @@ bool GdpRenderer::render(
         };
         shader.setFloat(gl_, "uOpacity", 1.0F);
         shader.setInt(gl_, "uUseEmissionMap", 0);
+        shader.setInt(gl_, "uDetailedMaterial", 1);
         shader.setVec2(gl_, "uUvScale", {1.0F, 1.0F});
         shader.setVec2(gl_, "uUvOffset", {});
         if (!grenadeModelParts_.empty()) {
@@ -7882,26 +8248,27 @@ bool GdpRenderer::render(
             };
             for (const GrenadeGpuPart& part : grenadeModelParts_) {
                 if (part.partId == 1U && !pinAttached) continue;
-                bindMaterial(materialBindings[part.materialId]);
+                bindWeaponTextures(materialBindings[part.materialId]);
                 shader.setVec3(gl_, "uTint", materialTints[part.materialId]);
                 shader.setFloat(gl_, "uEmissiveStrength",
                     part.materialId == 3U ? 0.55F : 0.0F);
                 drawMesh(part.mesh);
             }
             shader.setFloat(gl_, "uEmissiveStrength", 0.0F);
+            shader.setInt(gl_, "uWeaponFinish", 0);
             return;
         }
         constexpr wkc::core::Vec3 bodyScale{0.205F, 0.225F, 0.205F};
-        bindMaterial(WeaponMaterial::Polymer);
+        bindWeaponTextures(WeaponMaterial::Polymer);
         roundedPiece(center, bodyScale, {0.20F, 0.22F, 0.24F});
-        bindMaterial(WeaponMaterial::AccentPaint);
+        bindWeaponTextures(WeaponMaterial::AccentPaint);
         shader.setMat4(gl_, "uModel", root
             * wkc::core::translationMatrix(center)
             * wkc::core::rotationYMatrix(std::numbers::pi_v<float> / 8.0F)
             * wkc::core::scaleMatrix(bodyScale));
         shader.setVec3(gl_, "uTint", {1.0F, 1.0F, 1.0F});
         drawMesh(grenadeArmor_);
-        bindMaterial(WeaponMaterial::Sight);
+        bindWeaponTextures(WeaponMaterial::Sight);
         shader.setMat4(gl_, "uModel", root
             * wkc::core::translationMatrix(center)
             * wkc::core::rotationYMatrix(std::numbers::pi_v<float> / 8.0F)
@@ -7910,7 +8277,7 @@ bool GdpRenderer::render(
         shader.setFloat(gl_, "uEmissiveStrength", 0.18F);
         drawMesh(grenadeLights_);
         shader.setFloat(gl_, "uEmissiveStrength", 0.0F);
-        bindMaterial(WeaponMaterial::CoatedSteel);
+        bindWeaponTextures(WeaponMaterial::CoatedSteel);
         roundedPiece(center + wkc::core::Vec3{0.0F, 0.119F, 0.0F},
             {0.104F, 0.052F, 0.104F}, {0.32F, 0.35F, 0.37F});
         shader.setMat4(gl_, "uModel", root
@@ -7929,6 +8296,7 @@ bool GdpRenderer::render(
             shader.setVec3(gl_, "uTint", {0.70F, 0.73F, 0.75F});
             drawMesh(grenadeRing_);
         }
+        shader.setInt(gl_, "uWeaponFinish", 0);
     };
 
     for (const EnemyProjectileRenderData& projectile : enemyProjectiles) {
@@ -8325,7 +8693,7 @@ bool GdpRenderer::render(
             }
             const wkc::core::Mat4 posedPartModel = rootModel * detailModel;
             shader.setMat4(gl_, "uModel", posedPartModel);
-            if (geometryShadowsActive && !part.workerEyeHalo) {
+            if (collectShadowCasters && !part.workerEyeHalo) {
                 shadowCasters.push_back({&part.mesh, posedPartModel});
             }
             if (part.workerEyeHalo) {
@@ -8367,8 +8735,9 @@ bool GdpRenderer::render(
                 : pickup.role == PickupVisualRole::DroppedSubmachineGun
                     ? HudWeaponRole::SubmachineGun
                 : HudWeaponRole::Carbine;
+            const std::size_t weaponIndex = static_cast<std::size_t>(weaponRole);
             const DroppedWeaponPose pose = sampleDroppedWeaponPose(
-                pickup.visualSeed, pickup.role, pickup.fallProgress);
+                pickup.visualSeed, weaponBounds_[weaponIndex], pickup.fallProgress);
             const float yaw = (pickup.baseYawDegrees + pose.yawDegrees)
                 * degreesToRadians;
             // A faint footprint anchors the visual mesh without a marker or
@@ -8414,20 +8783,17 @@ bool GdpRenderer::render(
                 wkc::core::Vec3{0.12F, 0.72F, 0.80F},
                 wkc::core::Vec3{1.0F, 1.0F, 1.0F},
             };
-            const std::size_t weaponIndex = static_cast<std::size_t>(weaponRole);
             for (std::size_t material = 0; material < weaponMaterialCount; ++material) {
                 const wkc::render::Mesh& mesh = weaponMeshes_[weaponIndex][material];
                 if (!mesh.isValid()) {
                     continue;
                 }
-                const WeaponGpuMaterial& gpuMaterial = weaponMaterials_[material];
-                gpuMaterial.albedo.bind(gl_, textureBindings_, 0U);
-                gpuMaterial.normal.bind(gl_, textureBindings_, 1U);
-                gpuMaterial.properties.bind(gl_, textureBindings_, 2U);
+                bindWeaponTextures(static_cast<WeaponMaterial>(material));
                 shader.setVec3(gl_, "uTint", materialColors[material]);
                 shader.setFloat(gl_, "uEmissiveStrength", 0.0F);
                 drawMesh(mesh);
             }
+            shader.setInt(gl_, "uWeaponFinish", 0);
             fallbackTexture_.bind(gl_, textureBindings_);
             continue;
         }
@@ -8560,7 +8926,7 @@ bool GdpRenderer::render(
                         : part.materialId == 1U
                             ? wkc::core::Vec3{0.36F, 0.40F, 0.43F}
                             : wkc::core::Vec3{1.0F, 1.0F, 1.0F});
-                    if (geometryShadowsActive && part.partId == 0U) {
+                    if (collectShadowCasters && part.partId == 0U) {
                         shadowCasters.push_back({&part.mesh, model});
                     }
                 } else {
@@ -8597,7 +8963,7 @@ bool GdpRenderer::render(
             shader.setInt(gl_, "uUseEmissionMap", 0);
             shader.setVec2(gl_, "uUvScale", {1.0F, 1.0F});
             shader.setVec2(gl_, "uUvOffset", {});
-            if (geometryShadowsActive
+            if (collectShadowCasters
                 && prop.state != PropVisualState::Destroyed) {
                 shadowCasters.push_back({&box_,
                     wkc::core::translationMatrix(prop.position)
@@ -8770,7 +9136,7 @@ bool GdpRenderer::render(
                 planterPart({0.12F, 0.018F, -0.07F},
                     {0.17F, 0.035F, 0.18F}, {0.19F, 0.27F, 0.30F});
             } else {
-                if (geometryShadowsActive) {
+                if (collectShadowCasters) {
                     shadowCasters.push_back({&box_,
                         wkc::core::translationMatrix(prop.position
                             + wkc::core::Vec3{0.0F, 0.08F, 0.0F})
@@ -8912,7 +9278,7 @@ bool GdpRenderer::render(
             prop.position + wkc::core::Vec3{0.0F, scale.y * 0.5F, 0.0F})
             * wkc::core::scaleMatrix(scale);
         shader.setMat4(gl_, "uModel", model);
-        if (geometryShadowsActive) {
+        if (collectShadowCasters) {
             shadowCasters.push_back({
                 canisterVessel ? &canisterCylinder_ : &box_, model});
         }
@@ -9593,13 +9959,76 @@ bool GdpRenderer::render(
         shadowCubeCount_ = 0U;
     }
 
-    if (playerBody.visible && !hud.mainMenu
-        && hud.objective != ObjectiveRenderState::Victory
-        && hud.objective != ObjectiveRenderState::Defeat) {
-        const auto pose = samplePlayerBodyPose(playerBody);
-        if (playerRigPreview_ && playerRigAsset_) {
-            const auto palette = samplePlayerRigPalette(
-                *playerRigAsset_,playerBody,weaponViewmodel);
+    flashlightShadowReady_ = false;
+    if (renderFlashlightShadow) {
+        using namespace wkc::core;
+        const Vec3 up{flashlight->head.elements[4], flashlight->head.elements[5],
+            flashlight->head.elements[6]};
+        const Mat4 view = lookAtMatrix(flashlight->lens,
+            flashlight->lens + flashlight->direction, up);
+        // The outer light cone starts at cos(theta) == 0.82. Leave a small
+        // margin around it for the filter samples.
+        const Mat4 projection = perspectiveMatrix(
+            74.0F * std::numbers::pi_v<float> / 180.0F, 1.0F, 0.018F, flashlightFarPlane);
+        flashlightShadowProjection_ = projection * view;
+        flashlightShadowOrigin_ = flashlight->lens;
+        flashlightShadowDirection_ = flashlight->direction;
+
+        flashlightShadowMap_.bind(gl_);
+        glViewport(0, 0, flashlightShadowMap_.size(), flashlightShadowMap_.size());
+        glDepthMask(GL_TRUE);
+        glClear(GL_DEPTH_BUFFER_BIT);
+        // Closed casters write their far faces. This keeps their decorative
+        // color surfaces from shadowing themselves against the proxy bounds.
+        glCullFace(GL_FRONT);
+        shadowDepthShader_.use(gl_);
+        shadowDepthShader_.setFloat(gl_, "uFarPlane", flashlightFarPlane);
+        shadowDepthShader_.setVec3(gl_, "uLightPosition", flashlight->lens);
+        shadowDepthShader_.setMat4(gl_, "uView", view);
+        shadowDepthShader_.setMat4(gl_, "uProjection", projection);
+        shadowDepthShader_.setInt(gl_, "uInstanced", 0);
+        std::vector<Mat4> boxes;
+        for (const ShadowCaster& caster : shadowCasters) {
+            const auto& e = caster.model.elements;
+            const Aabb bounds = caster.mesh->bounds();
+            const Vec3 center = (bounds.maximum + bounds.minimum) * 0.5F;
+            const Vec3 half = (bounds.maximum - bounds.minimum) * 0.5F;
+            const Vec3 x{e[0], e[1], e[2]}, y{e[4], e[5], e[6]}, z{e[8], e[9], e[10]};
+            const Vec3 fromLens = Vec3{e[12], e[13], e[14]} + x * center.x
+                + y * center.y + z * center.z - flashlight->lens;
+            const float radius = length(x) * half.x + length(y) * half.y
+                + length(z) * half.z;
+            const float along = dot(fromLens, flashlight->direction);
+            if (along < -radius || length(fromLens) - radius > flashlightFarPlane
+                || length(fromLens - flashlight->direction * along)
+                    > 0.76F * std::max(0.0F, along + radius) + radius) {
+                continue;
+            }
+            if (caster.mesh == &box_) {
+                boxes.push_back(caster.model);
+            } else {
+                shadowDepthShader_.setMat4(gl_, "uModel", caster.model);
+                drawMesh(*caster.mesh);
+            }
+        }
+        if (!boxes.empty()) {
+            if (!box_.uploadInstanceTransforms(gl_, boxes, meshBindings_)) {
+                glCullFace(GL_BACK);
+                return false;
+            }
+            shadowDepthShader_.setInt(gl_, "uInstanced", 1);
+            drawMeshInstanced(box_);
+            shadowDepthShader_.setInt(gl_, "uInstanced", 0);
+        }
+        glCullFace(GL_BACK);
+        framebuffer_.bind(gl_);
+        glViewport(0, 0, renderWidth, renderHeight);
+        shader.use(gl_);
+        flashlightShadowReady_ = true;
+    }
+
+    if (bodyPose) {
+        if (rigBody) {
             constexpr std::array<const char*,playerRigBoneCount> boneUniforms{
                 "uPlayerBones[0]", "uPlayerBones[1]", "uPlayerBones[2]",
                 "uPlayerBones[3]", "uPlayerBones[4]", "uPlayerBones[5]",
@@ -9609,10 +10038,9 @@ bool GdpRenderer::render(
                 "uPlayerBones[15]", "uPlayerBones[16]", "uPlayerBones[17]",
                 "uPlayerBones[18]"};
             shader.setInt(gl_,"uPlayerSkinning",1);
-            shader.setMat4(gl_,"uModel",pose.root
-                * wkc::core::scaleMatrix({1.0F,0.90F,1.0F}));
+            shader.setMat4(gl_,"uModel",rigBody->model);
             for (std::size_t i = 0; i < playerRigBoneCount; ++i)
-                shader.setMat4(gl_,boneUniforms[i],palette[i]);
+                shader.setMat4(gl_,boneUniforms[i],rigBody->palette[i]);
             shader.setVec3(gl_,"uTint",{1,1,1});
             shader.setVec2(gl_,"uUvScale",{1,1});
             shader.setVec2(gl_,"uUvOffset",{});
@@ -9620,25 +10048,30 @@ bool GdpRenderer::render(
             shader.setInt(gl_,"uDetailedMaterial",0);
             shader.setFloat(gl_,"uEmissiveStrength",0.0F);
             for (std::size_t material = 0; material < playerRigAsset_->materialCount; ++material) {
-                shader.setFloat(gl_,"uEmissiveStrength",material == 7U ? 1.6F : 0.0F);
-                playerRigAlbedo_[material].bind(gl_,textureBindings_,0U);
+                bindPlayerRigTextures(material);
                 drawMesh(playerRigMeshes_[playerRigAsset_->materialCount+material]);
             }
-            glEnable(GL_BLEND);
-            glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
-            glDepthMask(GL_FALSE);
-            shader.setInt(gl_,"uPlayerBodyFade",1);
+            if (!playerFinalPreview_) {
+                glEnable(GL_BLEND);
+                glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
+                glDepthMask(GL_FALSE);
+                shader.setInt(gl_,"uPlayerBodyFade",1);
+            }
             for (std::size_t material = 0; material < playerRigAsset_->materialCount; ++material) {
-                shader.setFloat(gl_,"uEmissiveStrength",material == 7U ? 1.6F : 0.0F);
-                playerRigAlbedo_[material].bind(gl_,textureBindings_,0U);
+                bindPlayerRigTextures(material);
                 drawMesh(playerRigMeshes_[material]);
             }
             shader.setFloat(gl_,"uEmissiveStrength",0.0F);
-            shader.setInt(gl_,"uPlayerBodyFade",0);
-            glDepthMask(GL_TRUE);
-            glDisable(GL_BLEND);
+            shader.setInt(gl_, "uWeaponFinish", 0);
+            shader.setInt(gl_, "uDetailedMaterial", 0);
+            if (!playerFinalPreview_) {
+                shader.setInt(gl_,"uPlayerBodyFade",0);
+                glDepthMask(GL_TRUE);
+                glDisable(GL_BLEND);
+            }
             shader.setInt(gl_,"uPlayerSkinning",0);
         } else {
+        const auto& pose = *bodyPose;
         constexpr std::array<const char*, playerBodyBoneCount> boneUniforms{
             "uPlayerBones[0]", "uPlayerBones[1]", "uPlayerBones[2]", "uPlayerBones[3]",
             "uPlayerBones[4]", "uPlayerBones[5]", "uPlayerBones[6]"};
@@ -9646,7 +10079,8 @@ bool GdpRenderer::render(
         shader.setMat4(gl_, "uModel", pose.root);
         for (std::size_t i = 0; i < playerBodyBoneCount; ++i)
             shader.setMat4(gl_, boneUniforms[i], pose.skin[i]);
-        shader.setVec3(gl_, "uTint", {1,1,1});
+        const float bodyShade = stealthFinishPreview_ ? 0.80F : 1.0F;
+        shader.setVec3(gl_, "uTint", {bodyShade, bodyShade, bodyShade});
         shader.setVec2(gl_, "uUvScale", {1,1});
         shader.setVec2(gl_, "uUvOffset", {});
         shader.setInt(gl_, "uUseEmissionMap", 0);
@@ -9661,6 +10095,33 @@ bool GdpRenderer::render(
         }
         shader.setInt(gl_, "uPlayerSkinning", 0);
         }
+    }
+
+    if (flashlight) {
+        constexpr std::array finishes{WeaponMaterial::Polymer, WeaponMaterial::Polymer,
+            WeaponMaterial::CoatedSteel};
+        constexpr std::array tints{
+            wkc::core::Vec3{0.34F, 0.35F, 0.36F},
+            wkc::core::Vec3{0.48F, 0.50F, 0.52F},
+            wkc::core::Vec3{0.69F, 0.71F, 0.74F},
+        };
+        shader.setInt(gl_, "uDetailedMaterial", 1);
+        for (std::size_t part = 0U; part < finishes.size(); ++part) {
+            bindWeaponTextures(finishes[part]);
+            shader.setMat4(gl_, "uModel", part == 0U ? flashlight->bracket : flashlight->head);
+            shader.setVec3(gl_, "uTint", tints[part]);
+            drawMesh(playerFlashlightMeshes_[part]);
+        }
+        shader.setMat4(gl_, "uModel", flashlight->head);
+        shader.setInt(gl_, "uWeaponFinish", 0);
+        shader.setInt(gl_, "uDetailedMaterial", 0);
+        solidColorTexture_.bind(gl_, textureBindings_);
+        shader.setVec3(gl_, "uTint", lighting.flashlightEnabled
+            ? wkc::core::Vec3{0.77F, 0.88F, 0.96F}
+            : wkc::core::Vec3{0.06F, 0.08F, 0.10F});
+        shader.setFloat(gl_, "uEmissiveStrength", lighting.flashlightEnabled ? 0.75F : 0.0F);
+        drawMesh(playerFlashlightMeshes_.back());
+        shader.setFloat(gl_, "uEmissiveStrength", 0.0F);
     }
 
     // Draw translucent blast volumes after opaque world geometry, so walls
@@ -9792,6 +10253,13 @@ bool GdpRenderer::render(
             = wkc::core::translationMatrix(camera.position)
             * basisMatrix(right, up, forward)
             * sampleWeaponPresentationTransform(presentationWeapon);
+        if (weaponFinishPreview_) {
+            // The camera pass scales down the whole weapon to fit the hands.
+            // Sample the finish in the same coordinates as the world mesh.
+            const float scale = wkc::core::length(
+                {root.elements[0], root.elements[1], root.elements[2]});
+            shader.setFloat(gl_, "uWeaponTextureScale", 1.0F / scale);
+        }
         const float seedTone = static_cast<float>(
             (presentedWeapon.visualSeed >> 9U) & 0x0fU) / 15.0F * 0.025F;
         const std::array materialColors{
@@ -9837,10 +10305,7 @@ bool GdpRenderer::render(
                 if (!mesh.isValid()) {
                     continue;
                 }
-                const WeaponGpuMaterial& gpuMaterial = weaponMaterials_[material];
-                gpuMaterial.albedo.bind(gl_, textureBindings_, 0U);
-                gpuMaterial.normal.bind(gl_, textureBindings_, 1U);
-                gpuMaterial.properties.bind(gl_, textureBindings_, 2U);
+                bindWeaponTextures(static_cast<WeaponMaterial>(material));
                 shader.setVec3(gl_, "uTint", materialColors[material]);
                 shader.setFloat(gl_, "uEmissiveStrength",
                     material == static_cast<std::size_t>(WeaponMaterial::Sight)
@@ -9849,6 +10314,7 @@ bool GdpRenderer::render(
             }
         }
 
+        shader.setInt(gl_, "uWeaponFinish", 0);
         if (presentedWeapon.handsVisible && !hud.mainMenu
             && hud.objective != ObjectiveRenderState::Victory
             && hud.objective != ObjectiveRenderState::Defeat) {
@@ -9873,17 +10339,22 @@ bool GdpRenderer::render(
                     shader.setMat4(gl_,uniforms[bone],palette[bone]);
                 shader.setVec3(gl_,"uTint",{1,1,1});
                 shader.setFloat(gl_,"uEmissiveStrength",0);
-                for (std::size_t part = 2U; part < (singleHandCarry ? 3U : 4U); ++part) {
+                const bool onlyRightArm = singleHandCarry
+                    || (playerFinalPreview_ && knife && !presentedWeapon.grenadeSelected);
+                for (std::size_t part = 2U; part < (onlyRightArm ? 3U : 4U); ++part) {
                     for (std::size_t material = 0; material < playerRigAsset_->materialCount; ++material) {
                         const auto meshIndex = part*playerRigAsset_->materialCount+material;
-                        shader.setFloat(gl_,"uEmissiveStrength",material == 7U ? 1.6F : 0.0F);
-                        playerRigAlbedo_[material].bind(gl_,textureBindings_,0U);
+                        bindPlayerRigTextures(material);
                         drawMesh(playerRigMeshes_[meshIndex]);
                     }
                 }
                 shader.setFloat(gl_,"uEmissiveStrength",0.0F);
+                shader.setInt(gl_, "uWeaponFinish", 0);
+                shader.setInt(gl_, "uDetailedMaterial", 0);
                 shader.setInt(gl_,"uPlayerSkinning",0);
-            } else {
+            }
+            if (!playerRigPreview_ || !playerRigAsset_ || playerFinalPreview_) {
+                shader.setInt(gl_, "uDetailedMaterial", 1);
                 shader.setInt(gl_, "uPlayerSkinning", 2);
                 shader.setMat4(gl_, "uModel", root);
                 constexpr std::array<const char*, playerHandsBoneCount> uniforms{
@@ -9898,11 +10369,11 @@ bool GdpRenderer::render(
                     "uPlayerBones[32]", "uPlayerBones[33]", "uPlayerBones[34]", "uPlayerBones[35]"};
                 for (std::size_t i = 0; i < playerHandsBoneCount; ++i)
                     shader.setMat4(gl_, uniforms[i], hands.skin[i]);
-                shader.setVec3(gl_, "uTint", {1,1,1});
+                const float gloveShade = stealthFinishPreview_ ? 0.84F : 1.0F;
+                shader.setVec3(gl_, "uTint", {gloveShade, gloveShade, gloveShade});
                 shader.setFloat(gl_, "uEmissiveStrength", 0);
                 for (std::size_t i = 0; i < playerHandsMaterialCount; ++i) {
                     const auto& gpu = playerHandsMaterials_[i];
-                    shader.setVec3(gl_, "uTint", {1.0F,1.0F,1.0F});
                     gpu.albedo.bind(gl_, textureBindings_, 0U);
                     gpu.normal.bind(gl_, textureBindings_, 1U);
                     gpu.properties.bind(gl_, textureBindings_, 2U);
@@ -10031,7 +10502,8 @@ bool GdpRenderer::render(
     uiShader_.beginUniformFrame();
     // Cached quad and embedded atlas: no font files, rasterization or blur per frame.
     const auto drawUiQuad = [&](const UiRect unscaledRect, const wkc::core::Vec3 color,
-                               const float alpha, const int glyph) {
+                               const float alpha, const int glyph,
+                               std::span<const wkc::core::Vec2> outline = {}) {
         const UiRect rect = scaledHudRect(unscaledRect);
         glDisable(GL_SCISSOR_TEST);
         glEnable(GL_BLEND);
@@ -10042,7 +10514,21 @@ bool GdpRenderer::render(
         uiShader_.setVec2(gl_, "uSize", {static_cast<float>(rect.width), static_cast<float>(rect.height)});
         uiShader_.setVec3(gl_, "uColor", color);
         uiShader_.setFloat(gl_, "uAlpha", alpha);
-        uiShader_.setInt(gl_, "uUseFont", glyph == -2 ? 2 : glyph >= 0 ? 1 : 0);
+        uiShader_.setInt(gl_, "uUseFont",
+            !outline.empty() ? 3 : glyph == -2 ? 2 : glyph >= 0 ? 1 : 0);
+        if (!outline.empty()) {
+            static const auto pointUniforms = [] {
+                std::array<std::string, maximumHudMapRoomOutlinePoints> names;
+                for (std::size_t point = 0U; point < names.size(); ++point) {
+                    names[point] = "uMapOutline[" + std::to_string(point) + "]";
+                }
+                return names;
+            }();
+            uiShader_.setInt(gl_, "uMapOutlineCount", static_cast<int>(outline.size()));
+            for (std::size_t point = 0U; point < outline.size(); ++point) {
+                uiShader_.setVec2(gl_, pointUniforms[point].c_str(), outline[point]);
+            }
+        }
         if (glyph == -2) {
             uiShader_.setFloat(gl_, "uScopeRadius", 0.44F * static_cast<float>(std::min(width, height)));
         }
@@ -11259,18 +11745,6 @@ bool GdpRenderer::render(
                      ++point) {
                     drawMapSegment(link.points[point - 1U], link.points[point]);
                 }
-                if (link.pointCount >= 2U) {
-                    // Short strokes inside each room attach its icon to the
-                    // real connector-to-connector corridor polyline.
-                    const auto joinRoom = [&](const wkc::core::Vec2 center,
-                                              const wkc::core::Vec2 door) {
-                        drawMapSegment(center, {door.x, center.y});
-                        drawMapSegment({door.x, center.y}, door);
-                    };
-                    joinRoom(hud.map.rooms[link.first].center, link.points[0]);
-                    joinRoom(hud.map.rooms[link.second].center,
-                        link.points[link.pointCount - 1U]);
-                }
             }
             for (std::size_t index = 0U; index < roomCount; ++index) {
                 const HudMapRoom& mapRoom = hud.map.rooms[index];
@@ -11284,9 +11758,26 @@ bool GdpRenderer::render(
                 const wkc::core::Vec3 roomColor = mapRoom.current ? cyanColor
                     : mapRoom.visited ? wkc::core::Vec3{0.46F, 0.66F, 0.70F}
                     : wkc::core::Vec3{0.23F, 0.34F, 0.37F};
-                drawSolidRect(std::min(left, right), std::min(top, bottom),
+                const UiRect roomRect{std::min(left, right), std::min(top, bottom),
                     std::max(1, std::abs(right - left) + 1),
-                    std::max(1, std::abs(bottom - top) + 1), roomColor);
+                    std::max(1, std::abs(bottom - top) + 1)};
+                const std::size_t outlineCount = std::min<std::size_t>(
+                    mapRoom.outlineCount, mapRoom.outline.size());
+                const float spanX = mapRoom.maximum.x - mapRoom.minimum.x;
+                const float spanZ = mapRoom.maximum.y - mapRoom.minimum.y;
+                if (outlineCount >= 3U && spanX > 0.0F && spanZ > 0.0F) {
+                    std::array<wkc::core::Vec2, maximumHudMapRoomOutlinePoints> localOutline{};
+                    for (std::size_t point = 0U; point < outlineCount; ++point) {
+                        localOutline[point] = {
+                            (mapRoom.outline[point].x - mapRoom.minimum.x) / spanX,
+                            (mapRoom.maximum.y - mapRoom.outline[point].y) / spanZ,
+                        };
+                    }
+                    drawUiQuad(roomRect, roomColor, 1.0F, -1,
+                        std::span{localOutline}.first(outlineCount));
+                } else {
+                    drawSolidRect(roomRect.x, roomRect.y, roomRect.width, roomRect.height, roomColor);
+                }
                 if (mapRoom.marker != HudMapMarker::None) {
                     const auto [markerX, markerY] = mapPoint(mapRoom.center);
                     const int half = 2 * hudScale;

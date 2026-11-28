@@ -12,6 +12,7 @@
 
 namespace gdp::gameplay {
 
+class PlayerGrenadeSystem;
 // A shot keeps its launch direction: moving after the muzzle flash can avoid it.
 struct EnemyProjectile {
     wkc::core::Vec3 position{};
@@ -56,7 +57,7 @@ public:
     // props from entities so destructible cover can change between bullets.
     [[nodiscard]] std::vector<EnemyProjectileEvent> update(
         float step, Player& player, const CollisionWorld& world,
-        entities::EntityManager& enemies);
+        entities::EntityManager& enemies, PlayerGrenadeSystem* grenades = nullptr);
     void clear() noexcept { projectiles_.clear(); }
     [[nodiscard]] std::span<const EnemyProjectile> projectiles() const noexcept
     {

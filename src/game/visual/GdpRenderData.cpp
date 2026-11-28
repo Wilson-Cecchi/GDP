@@ -1680,7 +1680,7 @@ float impactVisualSize(const float strength) noexcept
 }
 
 DroppedWeaponPose sampleDroppedWeaponPose(
-    const wkc::core::Seed visualSeed, const PickupVisualRole role,
+    const wkc::core::Seed visualSeed, const wkc::core::Aabb& meshBounds,
     const float progress) noexcept
 {
     const float t = std::clamp(std::isfinite(progress) ? progress : 1.0F,
@@ -1690,15 +1690,22 @@ DroppedWeaponPose sampleDroppedWeaponPose(
     const float yawVariation = static_cast<float>(variation % 51U) - 25.0F;
     const float side = (variation & 0x80U) == 0U ? 1.0F : -1.0F;
     const float settle = t * t * (3.0F - 2.0F * t);
-    const float floorHeight = role == PickupVisualRole::DroppedPistol ? 0.112F
-        : role == PickupVisualRole::DroppedSniper ? (side > 0.0F ? 0.120F : 0.24F)
-        : role == PickupVisualRole::DroppedShotgun ? 0.139F
-        : role == PickupVisualRole::DroppedSubmachineGun
-            ? (side > 0.0F ? 0.16F : 0.125F) : 0.14F;
+    const float rollDegrees = side * (18.0F + 72.0F * settle);
+    const float roll = rollDegrees * std::numbers::pi_v<float> / 180.0F;
+    // At rest the roll is exactly 90 degrees, so the side of the
+    // rendered mesh determines the contact height. During the fall,
+    // the rotated bounds also keep the model clear of the floor.
+    const float sine = std::sin(roll);
+    const float cosine = std::cos(roll);
+    const float lowestProjectedPoint
+        = std::min(sine * meshBounds.minimum.x, sine * meshBounds.maximum.x)
+        + std::min(cosine * meshBounds.minimum.y, cosine * meshBounds.maximum.y);
+    constexpr float floorClearance = 0.001F;
     return {
         .yawDegrees = yawVariation + (1.0F - settle) * side * 16.0F,
-        .rollDegrees = side * (18.0F + 72.0F * settle),
-        .height = floorHeight + (1.0F - t) * (1.0F - t) * 0.78F
+        .rollDegrees = rollDegrees,
+        .height = floorClearance - lowestProjectedPoint
+            + (1.0F - t) * (1.0F - t) * 0.78F
             + 0.12F * std::sin(t * std::numbers::pi_v<float>),
     };
 }

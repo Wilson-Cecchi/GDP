@@ -94,20 +94,31 @@ void testEnemyDifficultyConfigs()
 {
     using namespace gdp::gameplay;
     const EnemyDifficultyConfigs baseline = makeEnemyDifficultyConfigs(1.0F);
-    expect(near(baseline.worker.moveSpeed, WorkerConfig{}.moveSpeed)
-            && near(baseline.guard.attackDamage, GuardConfig{}.attackDamage)
+    expect(near(baseline.worker.moveSpeed, WorkerConfig{}.moveSpeed * 1.20F)
+            && near(baseline.guard.moveSpeed, GuardConfig{}.moveSpeed * 1.20F)
+            && near(baseline.officer.moveSpeed, OfficerConfig{}.moveSpeed * 1.20F)
+            && near(baseline.engineer.moveSpeed, EngineerConfig{}.moveSpeed * 1.20F),
+        "standard enemies gain the same mobility at neutral threat");
+    const IndustrialRobotConfig robotDefaults;
+    const auto& robot = baseline.industrialRobot;
+    expect(near(robot.longRangeMoveSpeed, robotDefaults.longRangeMoveSpeed * 1.15F)
+            && near(robot.pressureMoveSpeed, robotDefaults.pressureMoveSpeed * 1.15F)
+            && near(robot.pursuitMoveSpeed, robotDefaults.pursuitMoveSpeed * 1.15F),
+        "the Boss gains mobility across all three phases");
+    expect(near(baseline.guard.attackDamage, GuardConfig{}.attackDamage)
             && near(baseline.industrialRobot.pursuitDamage,
-                IndustrialRobotConfig{}.pursuitDamage),
-        "neutral threat keeps every original enemy tuning value");
+                robotDefaults.pursuitDamage),
+        "the mobility increase preserves damage at neutral threat");
 
     const EnemyDifficultyConfigs harder = makeEnemyDifficultyConfigs(1.2F);
-    expect(near(harder.worker.moveSpeed, WorkerConfig{}.moveSpeed * 1.2F)
+    expect(near(harder.worker.moveSpeed, baseline.worker.moveSpeed * 1.2F)
             && near(harder.worker.attackDamage, WorkerConfig{}.attackDamage * 1.2F)
-            && near(harder.officer.moveSpeed, OfficerConfig{}.moveSpeed * 1.2F)
+            && near(harder.officer.moveSpeed, baseline.officer.moveSpeed * 1.2F)
             && near(harder.engineer.attackDamage,
                 EngineerConfig{}.attackDamage * 1.2F)
+            && near(harder.industrialRobot.pursuitMoveSpeed, robot.pursuitMoveSpeed * 1.2F)
             && near(harder.industrialRobot.longRangeDamage,
-                IndustrialRobotConfig{}.longRangeDamage * 1.2F),
+                robotDefaults.longRangeDamage * 1.2F),
         "higher threat scales enemy mobility and damage consistently");
     expect(near(harder.worker.attackInterval, WorkerConfig{}.attackInterval)
             && near(harder.officer.supportInterval, OfficerConfig{}.supportInterval)
@@ -473,6 +484,155 @@ void testGrenadeBlastRespectsCover()
     expect(blockedResult.hits.empty()
             && near(protectedEnemy.findData<EnemyData>(covered)->health, 100.0F),
         "solid cover protects an enemy from a grenade blast");
+}
+
+void testPlayerShotsDetonateThrownGrenades()
+{
+    using namespace gdp::gameplay;
+    using namespace gdp::entities;
+    const CollisionWorld open{{{-5.0F, 0.0F, -5.0F}, {5.0F, 4.0F, 6.0F}}};
+    const CollisionWorld walled{open.roomBounds(),
+        {{{-1.0F, 0.0F, 0.8F}, {1.0F, 3.0F, 1.0F}}}};
+    EntityManager manager;
+    PlayerGrenadeSystem grenades;
+    if (!grenades.throwGrenade({0.0F, 1.2F, 1.75F},
+            {0.0F, 0.0F, 1.0F}, 0.0F, 1U, open)) {
+        expect(false, "grenade launches for the hitscan fixture");
+        return;
+    }
+    if (!grenades.update(0.05F, manager).empty() || grenades.grenades().size() != 1U) {
+        expect(false, "the hitscan fixture still has an active fuse during flight");
+        return;
+    }
+    const auto center = grenades.grenades().front().position;
+    const wkc::core::Vec3 muzzle{0.0F, center.y, 0.0F};
+    const wkc::core::Vec3 forward{0.0F, 0.0F, 1.0F};
+    const auto shoot = [&](const CollisionWorld& world, const wkc::core::Vec3 origin) {
+        Weapon pistol({.damage = 5.0F, .fireInterval = 0.0F, .range = 20.0F});
+        return fireHitscan(pistol, origin, forward, 1U, world, manager,
+            0.0F, {}, 0.0F, &grenades);
+    };
+    const auto miss = shoot(open, muzzle + wkc::core::Vec3{0.35F, 0.0F, 0.0F});
+    expect(miss.outcome != ShotOutcome::DetonatedGrenade
+            && grenades.takeShotDetonations().empty(),
+        "a near miss leaves the grenade fuse active");
+    expect(shoot(walled, muzzle).outcome == ShotOutcome::ImpactWorld
+            && grenades.takeShotDetonations().empty() && grenades.grenades().size() == 1U,
+        "a wall intercepts a player shot aimed at a live grenade");
+    expect(shoot(open, muzzle).outcome == ShotOutcome::DetonatedGrenade,
+        "a direct player shot detonates a grenade during flight");
+    expect(shoot(open, muzzle).outcome != ShotOutcome::DetonatedGrenade,
+        "a second player shot cannot detonate the same grenade again");
+    const auto blasts = grenades.takeShotDetonations();
+    expect(blasts.size() == 1U && blasts.front().playerCredit
+            && blasts.front().roomId == 1U && blasts.front().position == center,
+        "the shot creates one player-credited blast at the grenade's position");
+    expect(grenades.grenades().empty() && grenades.takeShotDetonations().empty()
+            && grenades.update(grenadeFuseSeconds + 0.1F, manager).empty(),
+        "a shot grenade is removed without producing a later fuse detonation");
+}
+
+void testEnemyShotsDetonateThrownGrenades()
+{
+    using namespace gdp::gameplay;
+    using namespace gdp::entities;
+    const CollisionWorld open{{{-5.0F, 0.0F, -5.0F}, {5.0F, 4.0F, 6.0F}}};
+    const CollisionWorld walled{open.roomBounds(),
+        {{{-1.0F, 0.0F, 0.8F}, {1.0F, 3.0F, 1.0F}}}};
+    EntityManager manager;
+    const EntityId guard = manager.createEnemy({
+        .transform = {.position = {0.0F, 0.0F, -0.6F}},
+        .roomId = 1U, .archetype = EnemyArchetype::Guard, .health = 60.0F});
+    Player player;
+    player.spawn({0.0F, 0.0F, 3.5F});
+    PlayerGrenadeSystem grenades;
+    if (!grenades.throwGrenade({0.0F, 1.2F, 1.75F},
+            {0.0F, 0.0F, 1.0F}, 0.0F, 1U, open)) {
+        expect(false, "grenade launches for the enemy projectile fixture");
+        return;
+    }
+    const auto center = grenades.grenades().front().position;
+    const std::array shots{EnemyProjectile{
+        .position = {0.0F, center.y, 0.0F}, .velocity = {0.0F, 0.0F, 30.0F},
+        .source = guard, .roomId = 1U, .damage = 5.0F, .remainingSeconds = 1.0F}};
+    EnemyProjectileSystem projectiles;
+    projectiles.spawn(shots);
+    const auto blocked = projectiles.update(0.15F, player, walled, manager, &grenades);
+    expect(blocked.size() == 1U && blocked.front().blocked
+            && grenades.takeShotDetonations().empty() && grenades.grenades().size() == 1U,
+        "a wall intercepts the guard's projectile before the grenade");
+    projectiles.spawn(shots);
+    (void)projectiles.update(0.15F, player, open, manager, &grenades);
+    const auto blasts = grenades.takeShotDetonations();
+    expect(blasts.size() == 1U && !blasts.front().playerCredit
+            && blasts.front().position == center && grenades.grenades().empty(),
+        "a guard projectile detonates the grenade without awarding player credit");
+    expect(projectiles.projectiles().empty() && near(player.state().health, 100.0F),
+        "the detonating grenade consumes the projectile before it reaches the player");
+}
+
+void testBulletsDestroyExplosiveCanisters()
+{
+    using namespace gdp::gameplay;
+    using namespace gdp::entities;
+    const CollisionWorld open{{{-5.0F, 0.0F, -5.0F}, {5.0F, 4.0F, 6.0F}}};
+    const CollisionWorld walled{open.roomBounds(),
+        {{{-1.0F, 0.0F, 0.8F}, {1.0F, 3.0F, 1.0F}}}};
+    constexpr wkc::core::Vec3 vesselScale{0.46F, 1.02F, 0.46F};
+    EntityManager manager;
+    const auto placeProp = [&](const float x, const PropType type,
+                               const wkc::core::Vec3 scale) {
+        return manager.createProp({.transform = {.position = {x, 0.0F, 2.0F}, .scale = scale},
+            .roomId = 1U, .type = type, .solid = true,
+            .health = 40.0F, .maximumHealth = 40.0F});
+    };
+    const auto shoot = [&](const float x, const CollisionWorld& world) {
+        Weapon pistol({.damage = 5.0F, .fireInterval = 0.0F, .range = 20.0F});
+        return fireHitscan(pistol, {x, 0.6F, 0.0F}, {0.0F, 0.0F, 1.0F},
+            1U, world, manager, 0.0F);
+    };
+    const auto playerVessel = placeProp(0.0F, PropType::Canister, vesselScale);
+    expect(shoot(0.0F, walled).outcome == ShotOutcome::ImpactWorld
+            && near(manager.findData<PropData>(playerVessel)->health, 40.0F),
+        "cover blocks a shot before it can destroy the explosive cylinder");
+    const auto direct = shoot(0.0F, open);
+    const auto* vessel = manager.findData<PropData>(playerVessel);
+    expect(direct.outcome == ShotOutcome::Destroyed && direct.hit
+            && direct.hit->target == playerVessel && vessel
+            && vessel->state == PropState::Destroyed && !vessel->solid,
+        "a single low-damage player bullet destroys the explosive cylinder");
+
+    const auto plate = placeProp(1.5F, PropType::Canister, {0.95F, 1.02F, 0.26F});
+    const auto crate = placeProp(-1.5F, PropType::Crate, {0.70F, 1.02F, 0.70F});
+    expect(shoot(1.5F, open).outcome == ShotOutcome::Hit
+            && near(manager.findData<PropData>(plate)->health, 35.0F)
+            && shoot(-1.5F, open).outcome == ShotOutcome::Hit
+            && near(manager.findData<PropData>(crate)->health, 35.0F),
+        "rectangular target plates and ordinary crates keep their damage rules");
+
+    const auto guardVessel = placeProp(0.0F, PropType::Canister, vesselScale);
+    const auto guard = manager.createEnemy({
+        .transform = {.position = {0.0F, 0.0F, -0.6F}},
+        .roomId = 1U, .archetype = EnemyArchetype::Guard, .health = 60.0F});
+    Player player;
+    player.spawn({0.0F, 0.0F, 3.5F});
+    const std::array shots{EnemyProjectile{
+        .position = {0.0F, 0.6F, 0.0F}, .velocity = {0.0F, 0.0F, 30.0F},
+        .source = guard, .roomId = 1U, .damage = 5.0F, .remainingSeconds = 1.0F}};
+    EnemyProjectileSystem projectiles;
+    projectiles.spawn(shots);
+    const auto blocked = projectiles.update(0.15F, player, walled, manager);
+    expect(blocked.size() == 1U && blocked.front().blocked
+            && near(manager.findData<PropData>(guardVessel)->health, 40.0F),
+        "solid cover also protects a cylinder from a guard projectile");
+    projectiles.spawn(shots);
+    const auto hit = projectiles.update(0.15F, player, open, manager);
+    const auto* guardTarget = manager.findData<PropData>(guardVessel);
+    expect(hit.size() == 1U && hit.front().hitProp == guardVessel
+            && hit.front().destroyedProp && guardTarget
+            && guardTarget->state == PropState::Destroyed && !guardTarget->solid
+            && near(player.state().health, 100.0F),
+        "a guard needs only one bullet to destroy the cylinder, and the shot stops there");
 }
 
 void testWeaponLifecycle()
@@ -4286,6 +4446,9 @@ int main()
     testFourSecondGrenadeCook();
     testGrenadeCollidesWithEnemies();
     testGrenadeBlastRespectsCover();
+    testPlayerShotsDetonateThrownGrenades();
+    testEnemyShotsDetonateThrownGrenades();
+    testBulletsDestroyExplosiveCanisters();
     testQuickMeleeKeepsEquippedFirearm();
     testExpandedWeaponProfilesAndInventory();
     testShotgunPelletsAndOcclusion();

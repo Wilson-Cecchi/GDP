@@ -219,17 +219,20 @@ Contacts contacts(const HudWeaponRole role) noexcept
 }
 } // namespace
 
-std::array<MeshData,playerHandsMaterialCount> makePlayerHandsMeshes(const bool includeSupportHand)
+std::array<MeshData,playerHandsMaterialCount> makePlayerHandsMeshes(
+    const bool includeSupportHand, const bool includeSleeves)
 {
     std::array<MeshData,playerHandsMaterialCount> meshes;
     for(unsigned int side=0;side<(includeSupportHand ? 2U : 1U);++side) {
         const unsigned int b=side*static_cast<unsigned int>(playerHandBonesPerSide);
         // Rounded continuous sleeve with blended elbow and wrist, not rigid boxes.
-        surface(meshes[0],{},{{-1.02F,.185F,.155F,b,b,1}, {-.8022F,.178F,.150F,b,b,1},
-            {-.5689F,.165F,.140F,b+1,b,.1F}, {-.5067F,.158F,.133F,b+1,b,.3F},
-            {-.46F,.163F,.138F,b+1,b,.5F}, {-.4155F,.155F,.130F,b+1,b,.85F},
-            {-.3265F,.143F,.121F,b+1,b+1,1}, {-.1855F,.128F,.104F,b+1,b+1,1},
-            {-.0705F,.106F,.092F,b+1,b+1,1}, {-.022F,.092F,.082F,b+2,b+1,.25F}},16U);
+        if (includeSleeves) {
+            surface(meshes[0],{},{{-1.02F,.185F,.155F,b,b,1}, {-.8022F,.178F,.150F,b,b,1},
+                {-.5689F,.165F,.140F,b+1,b,.1F}, {-.5067F,.158F,.133F,b+1,b,.3F},
+                {-.46F,.163F,.138F,b+1,b,.5F}, {-.4155F,.155F,.130F,b+1,b,.85F},
+                {-.3265F,.143F,.121F,b+1,b+1,1}, {-.1855F,.128F,.104F,b+1,b+1,1},
+                {-.0705F,.106F,.092F,b+1,b+1,1}, {-.022F,.092F,.082F,b+2,b+1,.25F}},16U);
+        }
         surface(meshes[2],{},{{-.04F,.040F,.034F,b+2,b+1,.25F},
             {-.021F,.043F,.035F,b+2,b+1,.6F}, {-.003F,.034F,.027F,b+2,b+1,1}},12U,gloveScale);
         const float mirror=side==0U ? 1.0F : -1.0F;

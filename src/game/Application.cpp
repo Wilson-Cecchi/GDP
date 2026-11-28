@@ -3334,6 +3334,7 @@ void Application::fixedUpdate(const double fixedStep)
         && !grenadeSelected_
         && gameplay::weaponFireRequested(
             weapon_, firePending_, fireHeld_));
+    std::vector<entities::EntityId> shotCanisters;
     if (fireRequested && player_.state().alive) {
         const bool meleeAttack = quickMelee || weapon_.definition().archetype
             == gameplay::WeaponArchetype::Knife;
@@ -3347,7 +3348,8 @@ void Application::fixedUpdate(const double fixedStep)
                 1.0F - aimBlend_ * 0.60F, reachableShotRooms,
                 gameplay::weaponMovementInaccuracyDegrees(
                     weapon_.definition().archetype, player_.state().velocity,
-                    player_.state().grounded, player_.state().crouching, aimBlend_));
+                    player_.state().grounded, player_.state().crouching, aimBlend_),
+                &playerGrenades_);
         if (!wasReloading && weapon_.reloading()) {
             if (weapon_.definition().archetype == gameplay::WeaponArchetype::Sniper)
                 aimBlend_ = 0.0F;
@@ -3529,7 +3531,12 @@ void Application::fixedUpdate(const double fixedStep)
                 } else if (signal.outcome == gameplay::ShotOutcome::Killed) {
                     impactKind = gdp::audio::AudioEventKind::EnemyDeath;
                 } else if (signal.outcome == gameplay::ShotOutcome::Destroyed) {
-                    impactKind = gdp::audio::AudioEventKind::PropDestroyed;
+                    const auto* entity = entities_.find(signal.target);
+                    const auto* prop = entities_.findData<entities::PropData>(signal.target);
+                    if (meleeAttack || !entity || !prop
+                        || !gameplay::isExplosiveCanister(*entity, *prop)) {
+                        impactKind = gdp::audio::AudioEventKind::PropDestroyed;
+                    }
                 } else if (signal.outcome == gameplay::ShotOutcome::ImpactProp) {
                     impactKind = gdp::audio::AudioEventKind::PropImpact;
                 }
@@ -3552,9 +3559,15 @@ void Application::fixedUpdate(const double fixedStep)
             if (killed && signal.outcome == gameplay::ShotOutcome::Killed)
                 awardProgress(progressionEventFor(killed->archetype), 1U);
             const auto* prop = entities_.findData<entities::PropData>(signal.target);
-            if (signal.outcome == gameplay::ShotOutcome::Destroyed && prop
-                && prop->type != entities::PropType::CeilingFixture)
-                awardProgress(gameplay::ProgressionEvent::PropDestroyed, 1U);
+            if (signal.outcome == gameplay::ShotOutcome::Destroyed && prop) {
+                if (!meleeAttack) {
+                    const auto* entity = entities_.find(signal.target);
+                    if (entity && gameplay::isExplosiveCanister(*entity, *prop))
+                        shotCanisters.push_back(signal.target);
+                }
+                if (prop->type != entities::PropType::CeilingFixture)
+                    awardProgress(gameplay::ProgressionEvent::PropDestroyed, 1U);
+            }
         }
         std::ostringstream message;
         if (shot.outcome == gameplay::ShotOutcome::Hit
@@ -3582,8 +3595,40 @@ void Application::fixedUpdate(const double fixedStep)
     quickMeleePending_ = false;
 
     const bool playerWasAlive = player_.state().alive;
-    bool grenadeHitPlayer = false;
+    const auto openNeighbors = [this, &blockedDoorEdges](const world::RoomId roomId) {
+        std::vector<world::RoomId> neighbors;
+        if (!world_) {
+            return neighbors;
+        }
+        for (const world::CorridorPath& corridor : world_->corridors) {
+            if (std::find(blockedDoorEdges.begin(), blockedDoorEdges.end(), corridor.edge)
+                != blockedDoorEdges.end()) {
+                continue;
+            }
+            const world::RoomId neighbor = corridor.firstRoom == roomId
+                ? corridor.secondRoom
+                : corridor.secondRoom == roomId ? corridor.firstRoom : 0U;
+            if (neighbor != 0U
+                && std::find(neighbors.begin(), neighbors.end(), neighbor)
+                    == neighbors.end()) {
+                neighbors.push_back(neighbor);
+            }
+        }
+        return neighbors;
+    };
+    const auto queueCanisterBlast = [this](std::vector<gameplay::GrenadeDetonation>& detonations,
+        const entities::EntityId id, const bool playerCredit) {
+        const auto* entity = entities_.find(id);
+        const auto* prop = entities_.findData<entities::PropData>(id);
+        if (!entity || !prop || !gameplay::isExplosiveCanister(*entity, *prop)) return false;
+        const auto position = entity->transform.position
+            + wkc::core::Vec3{0.0F, entity->transform.scale.y * 0.5F, 0.0F};
+        detonations.push_back({position, entity->roomId,
+            gameplay::CollisionWorld{{}}, {}, playerCredit, true});
+        return true;
+    };
     auto grenadeDetonations = playerGrenades_.update(step, entities_);
+    for (const auto id : shotCanisters) (void)queueCanisterBlast(grenadeDetonations, id, true);
     if (grenadeThrowPending) {
         if (playerGrenades_.throwGrenade(player_.cameraPosition(),
                 player_.forwardDirection(), grenadeThrowChargeSeconds,
@@ -3605,57 +3650,80 @@ void Application::fixedUpdate(const double fixedStep)
             collisionWorld_, reachableShotRooms});
         log(LogLevel::Info, "Fragmentation grenade detonated in hand");
     }
-    for (const gameplay::GrenadeDetonation& blast : grenadeDetonations) {
-        activeGrenadeBlasts_.push_back({blast.position, blast.roomId,
-            grenadeBlastVisualDuration});
-        const gameplay::GrenadeBlastResult result
-            = gameplay::resolveGrenadeBlast(blast, player_, entities_);
-        grenadeHitPlayer = grenadeHitPlayer || result.playerDamaged;
-        bool changedPropCollider = false;
-        for (const gameplay::GrenadeHit& hit : result.hits) {
-            const auto* target = entities_.find(hit.target);
-            if (!target) continue;
-            if (hit.prop) {
-                const auto* prop = entities_.findData<entities::PropData>(hit.target);
-                changedPropCollider = changedPropCollider || hit.killed
-                    || (prop && prop->type == entities::PropType::LaboratoryPlanter);
-                if (hit.killed && prop
-                    && prop->type != entities::PropType::CeilingFixture)
-                    awardProgress(gameplay::ProgressionEvent::PropDestroyed, 1U);
-            } else {
-                const auto* enemy = entities_.findData<entities::EnemyData>(hit.target);
-                if (hit.killed && enemy)
-                    awardProgress(progressionEventFor(enemy->archetype), 1U);
+    const auto resolveDetonations = [&](std::vector<gameplay::GrenadeDetonation> detonations) {
+        bool hitPlayer = false;
+        for (std::size_t index = 0U; index < detonations.size(); ++index) {
+            // Extract this entry before a chain reaction appends to the queue.
+            auto blast = std::move(detonations[index]);
+            if (world_) {
+                blast.roomId = gameplay::roomContainingPosition(*world_, blast.position)
+                    .value_or(blast.roomId);
+                blast.reachableRooms = openNeighbors(blast.roomId);
+                const auto base = blast.roomId == playerRoom ? baseCollisionWorld_
+                    : gameplay::makeRoomNavigationCollision(
+                        *world_, blast.roomId, false, blockedDoorEdges);
+                blast.collision = gameplay::collisionWorldWithProps(
+                    base, entities_, blast.roomId, blast.reachableRooms);
+            } else if (blast.canister) {
+                blast.collision = gameplay::collisionWorldWithProps(
+                    baseCollisionWorld_, entities_, blast.roomId);
             }
-            gameplay::signalHit(feedback_, hit.killed, false);
-            if (hit.spawnedDrop.isValid() && world_) {
-                const auto* item = entities_.find(hit.spawnedDrop);
-                if (item) {
-                    const auto room = std::find_if(world_->rooms.begin(), world_->rooms.end(),
-                        [item](const world::RoomInstance& candidate) {
-                            return candidate.id == item->roomId;
-                        });
-                    if (room != world_->rooms.end()) room->entities.push_back(hit.spawnedDrop);
+            activeGrenadeBlasts_.push_back({blast.position, blast.roomId,
+                grenadeBlastVisualDuration});
+            const gameplay::GrenadeBlastResult result
+                = gameplay::resolveGrenadeBlast(blast, player_, entities_);
+            hitPlayer = hitPlayer || result.playerDamaged;
+            bool changedPropCollider = false;
+            for (const gameplay::GrenadeHit& hit : result.hits) {
+                const auto* target = entities_.find(hit.target);
+                if (!target) continue;
+                if (hit.prop) {
+                    const auto* prop = entities_.findData<entities::PropData>(hit.target);
+                    changedPropCollider = changedPropCollider || hit.killed
+                        || (prop && prop->type == entities::PropType::LaboratoryPlanter);
+                    if (hit.killed && prop) {
+                        (void)queueCanisterBlast(detonations, hit.target, blast.playerCredit);
+                        if (blast.playerCredit && prop->type != entities::PropType::CeilingFixture)
+                            awardProgress(gameplay::ProgressionEvent::PropDestroyed, 1U);
+                    }
+                } else {
+                    const auto* enemy = entities_.findData<entities::EnemyData>(hit.target);
+                    if (blast.playerCredit && hit.killed && enemy)
+                        awardProgress(progressionEventFor(enemy->archetype), 1U);
+                }
+                if (blast.playerCredit) gameplay::signalHit(feedback_, hit.killed, false);
+                if (hit.spawnedDrop.isValid() && world_) {
+                    const auto* item = entities_.find(hit.spawnedDrop);
+                    if (item) {
+                        const auto room = std::find_if(world_->rooms.begin(), world_->rooms.end(),
+                            [item](const world::RoomInstance& candidate) {
+                                return candidate.id == item->roomId;
+                            });
+                        if (room != world_->rooms.end()) room->entities.push_back(hit.spawnedDrop);
+                    }
                 }
             }
-        }
-        if (changedPropCollider) {
-            collisionWorld_ = gameplay::collisionWorldWithProps(
-                baseCollisionWorld_, entities_, playerRoom);
-        }
-        (void)gameplay::alertEnemiesToNoise(entities_, blast.roomId,
-            {.position = blast.position, .radius = 20.0F});
-        for (const auto roomId : blast.reachableRooms) {
-            (void)gameplay::alertEnemiesToNoise(entities_, roomId,
+            if (changedPropCollider) {
+                collisionWorld_ = gameplay::collisionWorldWithProps(
+                    baseCollisionWorld_, entities_, playerRoom);
+            }
+            (void)gameplay::alertEnemiesToNoise(entities_, blast.roomId,
                 {.position = blast.position, .radius = 20.0F});
+            for (const auto roomId : blast.reachableRooms) {
+                (void)gameplay::alertEnemiesToNoise(entities_, roomId,
+                    {.position = blast.position, .radius = 20.0F});
+            }
+            if (audio_) {
+                audio_->playAt(gdp::audio::AudioEventKind::PropDestroyed,
+                    config_.worldSeed, audioEventCounter_++, blast.position,
+                    player_.cameraPosition(), player_.forwardDirection());
+            }
+            log(LogLevel::Info, blast.canister ? "Canister detonated"
+                : "Fragmentation grenade detonated");
         }
-        if (audio_) {
-            audio_->playAt(gdp::audio::AudioEventKind::PropDestroyed,
-                config_.worldSeed, audioEventCounter_++, blast.position,
-                player_.cameraPosition(), player_.forwardDirection());
-        }
-        log(LogLevel::Info, "Fragmentation grenade detonated");
-    }
+        return hitPlayer;
+    };
+    const bool grenadeHitPlayer = resolveDetonations(std::move(grenadeDetonations));
     const gameplay::EnemyDifficultyConfigs difficultyConfigs
         = gameplay::makeEnemyDifficultyConfigs(runDifficulty_);
     std::vector<gameplay::EnemyProjectile> spawnedProjectiles;
@@ -3671,27 +3739,6 @@ void Application::fixedUpdate(const double fixedStep)
         }
         auto& brain = activeEnemyBrains_[static_cast<std::size_t>(archetype)];
         return brain ? &*brain : nullptr;
-    };
-    const auto openNeighbors = [this, &blockedDoorEdges](const world::RoomId roomId) {
-        std::vector<world::RoomId> neighbors;
-        if (!world_) {
-            return neighbors;
-        }
-        for (const world::CorridorPath& corridor : world_->corridors) {
-            if (std::find(blockedDoorEdges.begin(), blockedDoorEdges.end(), corridor.edge)
-                != blockedDoorEdges.end()) {
-                continue;
-            }
-            const world::RoomId neighbor = corridor.firstRoom == roomId
-                ? corridor.secondRoom
-                : corridor.secondRoom == roomId ? corridor.firstRoom : 0U;
-            if (neighbor != 0U
-                && std::find(neighbors.begin(), neighbors.end(), neighbor)
-                    == neighbors.end()) {
-                neighbors.push_back(neighbor);
-            }
-        }
-        return neighbors;
     };
     std::vector<world::RoomId> activeEnemyRooms{playerRoom};
     const auto playerRoomNeighbors = openNeighbors(playerRoom);
@@ -3784,14 +3831,17 @@ void Application::fixedUpdate(const double fixedStep)
         }
     }
     enemyProjectiles_.spawn(spawnedProjectiles);
+    std::vector<gameplay::GrenadeDetonation> enemyDetonations;
     bool propsDestroyedByEnemies = false;
     for (const gameplay::EnemyProjectileEvent& event
-         : enemyProjectiles_.update(step, player_, baseCollisionWorld_, entities_)) {
+         : enemyProjectiles_.update(step, player_, baseCollisionWorld_, entities_, &playerGrenades_)) {
         if (event.hitPlayer) {
             ++attacksLanded;
         }
         if (event.hitProp.isValid()) {
             const entities::Entity* propEntity = entities_.find(event.hitProp);
+            const bool explosive = event.destroyedProp
+                && queueCanisterBlast(enemyDetonations, event.hitProp, false);
             if (event.destroyedProp) {
                 propsDestroyedByEnemies = true;
                 if (event.spawnedDrop.isValid() && world_) {
@@ -3807,7 +3857,7 @@ void Application::fixedUpdate(const double fixedStep)
                     }
                 }
             }
-            if (propEntity != nullptr && audio_) {
+            if (propEntity != nullptr && audio_ && !explosive) {
                 audio_->playAt(event.destroyedProp
                         ? gdp::audio::AudioEventKind::PropDestroyed
                         : gdp::audio::AudioEventKind::PropImpact,
@@ -3833,6 +3883,9 @@ void Application::fixedUpdate(const double fixedStep)
         collisionWorld_ = gameplay::collisionWorldWithProps(
             baseCollisionWorld_, entities_, playerRoom);
     }
+    for (auto& grenade : playerGrenades_.takeShotDetonations())
+        enemyDetonations.push_back(std::move(grenade));
+    if (resolveDetonations(std::move(enemyDetonations))) ++attacksLanded;
     if (world_) {
         gameplay::updateEnemyRoomMembership(*world_, entities_);
     }

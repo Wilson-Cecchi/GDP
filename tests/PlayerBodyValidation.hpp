@@ -21,8 +21,11 @@ bool validatePlayerBody(gdp::game::visual::GdpRenderer& renderer)
     const char* capture = std::getenv("GDP_PLAYER_BODY_CAPTURE_DIR");
     const char* const rigPreview = std::getenv("GDP_PLAYER_RIG_PREVIEW");
     const char* const exosuitPreview = std::getenv("GDP_PLAYER_EXOSUIT_PREVIEW");
-    const bool exosuit = exosuitPreview != nullptr
-        && std::string{exosuitPreview} == "1";
+    const char* const finalPreviewOption = std::getenv("GDP_PLAYER_FINAL_PREVIEW");
+    const bool finalPreview = finalPreviewOption != nullptr
+        && std::string{finalPreviewOption} == "1";
+    const bool exosuit = (exosuitPreview != nullptr && std::string{exosuitPreview} == "1")
+        || finalPreview;
     const bool preview = exosuit || (rigPreview != nullptr
         && std::string{rigPreview} == "1");
     const std::array sizes = capture ? std::array{std::array{1280,720},std::array{960,600},std::array{320,200}}
@@ -31,6 +34,12 @@ bool validatePlayerBody(gdp::game::visual::GdpRenderer& renderer)
     for (const auto size : sizes) for (const bool potato : {false,true})
     for (const float fov : {60.0F,100.0F}) {
         const int width = size[0], height = size[1];
+        const auto expectFrame = [&](const bool condition, const char* description) {
+            if (condition) return;
+            std::cerr << description << ", FOV " << fov << ", "
+                      << width << 'x' << height << (potato ? " POTATO\n" : " MEDIUM\n");
+            passed = false;
+        };
         HudRenderData hud;
         hud.detailedMaterials = !potato;
         hud.worldRenderScalePercent = potato ? 50U : 100U;
@@ -57,12 +66,14 @@ bool validatePlayerBody(gdp::game::visual::GdpRenderer& renderer)
         body.visible = true;
         const auto standing = frame();
         const auto bodyStats = renderer.lastFrameStats();
-        passed &= standing != baseline && frame() == standing;
+        expectFrame(standing != baseline && frame() == standing, "Standing body pixels");
         if (exosuit) {
-            passed &= bodyStats.drawCalls >= baselineStats.drawCalls+6U
-                && bodyStats.drawCalls <= baselineStats.drawCalls+16U;
+            const unsigned flashlightDraws = finalPreview ? 4U : 0U;
+            passed &= bodyStats.drawCalls >= baselineStats.drawCalls + 6U + flashlightDraws
+                && bodyStats.drawCalls <= baselineStats.drawCalls + 16U + flashlightDraws;
             passed &= bodyStats.triangles > baselineStats.triangles+6000U
-                && bodyStats.triangles < baselineStats.triangles+20000U;
+                && bodyStats.triangles < baselineStats.triangles
+                    + (finalPreview ? 22000U : 20000U);
         } else if (preview) {
             passed &= bodyStats.drawCalls == baselineStats.drawCalls+7U;
             passed &= bodyStats.triangles > baselineStats.triangles+4000U
@@ -88,7 +99,7 @@ bool validatePlayerBody(gdp::game::visual::GdpRenderer& renderer)
         save("standing",standing);
         body.gaitWeight = 1; body.gaitPhase = 1.1F; body.forwardMovement = 1;
         const auto walking = frame();
-        passed &= walking != standing;
+        expectFrame(walking != standing, "Walking body pixels");
         save("walking",walking);
         if (capture && width == 960 && !potato && fov == 60.0F) {
             for (int i = 0; i < 24; ++i) {
@@ -98,23 +109,55 @@ bool validatePlayerBody(gdp::game::visual::GdpRenderer& renderer)
             body.gaitPhase = 1.1F;
         }
         body.forwardMovement = -1;
-        passed &= frame() != walking;
+        expectFrame(frame() != walking, "Walking backward pixels");
         body.forwardMovement = 0; body.rightMovement = 1;
-        passed &= frame() != walking;
+        expectFrame(frame() != walking, "Walking sideways pixels");
         body.gaitWeight = 0; body.rightMovement = 0;
         body.crouchAmount = 1; camera.position.y = 1.02F;
         const auto crouched = frame();
         body.visible = false;
-        passed &= crouched != frame();
+        expectFrame(crouched != frame(), "Crouched body pixels");
+        if (finalPreview) {
+            const auto downward = camera.forward;
+            camera.forward = {0.0F, 0.0F, -1.0F};
+            const auto clearHorizon = frame();
+            body.visible = true;
+            const auto crouchedHorizon = frame();
+            const auto top = static_cast<std::size_t>((height / 2) * width * 4);
+            expectFrame(std::equal(crouchedHorizon.begin() + top, crouchedHorizon.end(),
+                    clearHorizon.begin() + top),
+                "Crouched torso and flashlight remain below eye level");
+            camera.forward = wkc::core::normalized({0.0F, -1.0F, -0.01745F});
+            const auto crouchedDown = frame();
+            body.visible = false;
+            const auto clearDown = frame();
+            const auto center = static_cast<std::size_t>(((height / 2) * width + width / 2) * 4);
+            expectFrame(std::equal(crouchedDown.begin() + center - 8U,
+                    crouchedDown.begin() + center + 12U, clearDown.begin() + center - 8U),
+                "Crouched armor clears the aim while looking straight down");
+            camera.forward = downward;
+        }
         body.visible = true;
         save("crouched",crouched);
         body.crouchAmount = 0; body.airborneStrength = 1;
         body.feetPosition.y = .7F; camera.position.y = 2.32F;
         const auto airborne = frame();
         body.visible = false;
-        passed &= airborne != frame();
+        expectFrame(airborne != frame(), "Airborne body pixels");
         body.visible = true;
         save("airborne",airborne);
+        if (finalPreview) {
+            // Physical movement has already raised the eyes and feet together.
+            // At this shallow pitch the jump must keep the armor out of view.
+            const WeaponViewmodelRenderData carbine{.visible=true,
+                .role=HudWeaponRole::Carbine};
+            camera.forward = wkc::core::normalized({0,-.20F,-1});
+            const auto armedJump = frame({},carbine);
+            body.visible = false;
+            expectFrame(armedJump == frame({},carbine), "Stationary jump armor enters view");
+            if (capture && width == 1280) save("stationary_jump_armed",armedJump);
+            camera.forward = wkc::core::normalized({0,-1,-.25F});
+        }
         body = {.visible=true}; camera.position.y = 1.62F;
         // A solid crate above the body must occlude it, unlike the near weapon pass.
         const std::array cover{PropRenderData{{0,0,0},
@@ -125,6 +168,9 @@ bool validatePlayerBody(gdp::game::visual::GdpRenderer& renderer)
         else { save("covered",covered); (void)frame(cover); }
         body.visible = true; camera.forward = {0,0,-1};
         const auto level = frame();
+        if (finalPreview && capture && width == 1280) {
+            save("armed_level",frame({}, {.visible=true,.role=HudWeaponRole::Carbine}));
+        }
         body.visible = false;
         if (!preview) passed &= level == frame();
         else (void)frame(); // The rig reaches the near plane; inspect captured horizon.
@@ -133,8 +179,89 @@ bool validatePlayerBody(gdp::game::visual::GdpRenderer& renderer)
         camera.forward = wkc::core::normalized({0,-0.5F,-0.866F});
         const auto lookMid = frame();
         if (preview) {
-            passed &= lookMid != level && lookMid != standing;
+            expectFrame(lookMid != level && lookMid != standing, "Intermediate body pitch pixels");
             save("look_mid",lookMid);
+        }
+        if (finalPreview) {
+            // At a moderate downward angle the player may see their armor
+            // below the center, but the body must not cover the aiming point.
+            body.visible = false;
+            const auto clearAim = frame();
+            bool aimObscured = false;
+            for (int y = height/2-4; y <= height/2+4; ++y) {
+                const auto start = static_cast<std::size_t>(4*(y*width+width/2-4));
+                aimObscured |= !std::equal(lookMid.begin()+start,
+                    lookMid.begin()+start+9U*4U, clearAim.begin()+start);
+            }
+            expectFrame(!aimObscured, "Player armor obscures the center at 30 degrees");
+            body.visible = true;
+            camera.forward = wkc::core::normalized({-0.30F, -1.0F, -0.11F});
+            const auto shadowBudget = hud.geometryShadowLightBudget;
+            hud.geometryShadowLightBudget = 0U;
+            const auto unlitLamp = frame();
+            const auto unlitStats = renderer.lastFrameStats();
+            lighting.flashlightEnabled = true;
+            // This backwards-facing fallback shines away from the visible
+            // floor. The attached lamp must illuminate along the actual aim.
+            lighting.flashlightPosition = camera.position;
+            lighting.flashlightDirection = {0.0F, 1.0F, 0.0F};
+            const auto litLamp = frame();
+            const auto litStats = renderer.lastFrameStats();
+            expectFrame(unlitLamp != litLamp
+                    && unlitStats.triangles == litStats.triangles
+                    && unlitStats.drawCalls == litStats.drawCalls,
+                "Mounted flashlight toggles its beam with fixed geometry");
+            if (capture && width == 1280) {
+                save("flashlight_off", unlitLamp);
+                save("flashlight_on", litLamp);
+            }
+            hud.geometryShadowLightBudget = shadowBudget;
+            if (width == sizes.front()[0] && !potato && fov == 60.0F) {
+                camera.forward = wkc::core::normalized({0.0F, -0.22F, -1.0F});
+                const std::array blocker{PropRenderData{{-0.16F, 0.0F, -1.75F},
+                    {0.43F, 1.12F, 0.46F}, PropVisualRole::Crate}};
+                hud.geometryShadowLightBudget = 0U;
+                const auto clearBeam = frame(blocker);
+                hud.geometryShadowLightBudget = 1U;
+                (void)frame(blocker); // Build the map from the mounted lens.
+                const auto blockedBeam = frame(blocker);
+                std::size_t shadowedPixels = 0U;
+                for (std::size_t i = 0U; i < clearBeam.size(); i += 4U) {
+                    if (static_cast<int>(clearBeam[i]) > static_cast<int>(blockedBeam[i]) + 15)
+                        ++shadowedPixels;
+                }
+                expectFrame(shadowedPixels > 20U, "Crate casts a shadow from the chest lens");
+                save("flashlight_crate_unshadowed", clearBeam);
+                save("flashlight_crate_shadow", blockedBeam);
+                hud.geometryShadowLightBudget = shadowBudget;
+            }
+            lighting.flashlightEnabled = false;
+            if (capture && width == 1280) {
+                const WeaponViewmodelRenderData carbine{.visible=true,
+                    .role=HudWeaponRole::Carbine};
+                camera.forward = wkc::core::normalized({0,-1,-1});
+                lighting.flashlightEnabled = true;
+                lighting.flashlightPosition = camera.position;
+                lighting.flashlightDirection = camera.forward;
+                save("look_45_armed",frame({}, carbine));
+                body.crouchAmount = 1.0F;
+                camera.position.y = 1.02F;
+                lighting.flashlightPosition = camera.position;
+                save("look_45_crouched_armed",frame({}, carbine));
+                body.crouchAmount = 0.0F;
+                camera.position.y = 1.62F;
+                camera.forward = wkc::core::normalized({0,-1,-.01745F});
+                lighting.flashlightPosition = camera.position;
+                lighting.flashlightDirection = camera.forward;
+                save("look_89_armed",frame({}, carbine));
+                body.crouchAmount = 1.0F;
+                camera.position.y = 1.02F;
+                lighting.flashlightPosition = camera.position;
+                save("look_89_crouched_armed",frame({}, carbine));
+                body.crouchAmount = 0.0F;
+                camera.position.y = 1.62F;
+                lighting.flashlightEnabled = false;
+            }
         }
         body.visible = true; camera.forward = wkc::core::normalized({0,-1,-.25F});
         WeaponViewmodelRenderData weapon{.visible=true,.role=HudWeaponRole::Carbine};

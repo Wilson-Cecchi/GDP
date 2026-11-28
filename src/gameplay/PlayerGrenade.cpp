@@ -288,15 +288,60 @@ bool PlayerGrenadeSystem::throwGrenade(
         forward * grenadeThrowSpeed(chargeSeconds)
             + wkc::core::Vec3{0.0F, 2.5F, 0.0F},
         remainingFuseSeconds, roomId, collision,
-        {reachableRooms.begin(), reachableRooms.end()}});
+        {reachableRooms.begin(), reachableRooms.end()}, std::nullopt});
     return true;
+}
+
+bool PlayerGrenadeSystem::triggerByShot(const wkc::core::Vec3 origin,
+    const wkc::core::Vec3 direction, const float distance, const bool playerCredit,
+    const std::uint32_t roomId, const std::span<const std::uint32_t> additionalRoomIds) noexcept
+{
+    PlayerGrenade* nearest = nullptr;
+    float nearestDistance = distance;
+    for (PlayerGrenade& grenade : grenades_) {
+        if (grenade.shotCredit.has_value()) continue;
+        if (roomId != 0U && !allowedRoom(grenade, roomId)
+            && std::none_of(additionalRoomIds.begin(), additionalRoomIds.end(),
+                [&grenade](const auto room) { return allowedRoom(grenade, room); })) {
+            continue;
+        }
+        const auto offset = grenade.position - origin;
+        const float along = wkc::core::dot(offset, direction);
+        const float discriminant = along * along - wkc::core::dot(offset, offset)
+            + grenadeRadius * grenadeRadius;
+        if (discriminant < 0.0F) continue;
+        const float chord = std::sqrt(discriminant);
+        const float contact = std::max(0.0F, along - chord);
+        if (along + chord >= 0.0F && contact < nearestDistance) {
+            nearestDistance = contact;
+            nearest = &grenade;
+        }
+    }
+    if (nearest == nullptr) return false;
+    nearest->shotCredit = playerCredit;
+    return true;
+}
+
+std::vector<GrenadeDetonation> PlayerGrenadeSystem::takeShotDetonations()
+{
+    std::vector<GrenadeDetonation> detonations;
+    for (PlayerGrenade& grenade : grenades_) {
+        if (!grenade.shotCredit.has_value()) continue;
+        detonations.push_back({grenade.position, grenade.roomId,
+            std::move(grenade.collision), std::move(grenade.reachableRooms),
+            *grenade.shotCredit});
+    }
+    std::erase_if(grenades_, [](const PlayerGrenade& grenade) {
+        return grenade.shotCredit.has_value();
+    });
+    return detonations;
 }
 
 std::vector<GrenadeDetonation> PlayerGrenadeSystem::update(
     const float step, const entities::EntityManager& entities)
 {
-    std::vector<GrenadeDetonation> detonations;
-    if (!std::isfinite(step) || step <= 0.0F) return detonations;
+    if (!std::isfinite(step) || step <= 0.0F) return {};
+    auto detonations = takeShotDetonations();
     const float seconds = std::min(step, 0.05F);
     for (PlayerGrenade& grenade : grenades_) {
         const wkc::core::Vec3 start = grenade.position;
@@ -373,7 +418,8 @@ GrenadeBlastResult resolveGrenadeBlast(
         const auto target = (bounds.minimum + bounds.maximum) * 0.5F;
         const float damage = blastDamage(origin, target, grenadePropMaximumDamage);
         if (damage <= 0.0F || !hasLineOfSightToProp(origin, entities, id, blast.collision)) continue;
-        const auto outcome = damageProp(entities, id, damage);
+        const auto outcome = damageProp(entities, id,
+            isExplosiveCanister(*entity, *prop) ? prop->health : damage);
         if (outcome.outcome != PropDamageOutcome::Ignored) {
             result.hits.push_back({id,
                 outcome.outcome == PropDamageOutcome::Destroyed, true,

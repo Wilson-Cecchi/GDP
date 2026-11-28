@@ -38,8 +38,12 @@ struct WeaponMaterialImages {
 
 [[nodiscard]] std::array<wkc::render::MeshData, weaponMaterialCount>
 makeWeaponViewmodelMeshes(HudWeaponRole role);
+[[nodiscard]] wkc::core::Aabb weaponViewmodelBounds(
+    const std::array<wkc::render::MeshData, weaponMaterialCount>& meshes) noexcept;
 [[nodiscard]] WeaponPartMeshes makeWeaponViewmodelParts(HudWeaponRole role);
 [[nodiscard]] WeaponMaterialImages makeUsedWeaponMaterialImages(
     WeaponMaterial material);
+[[nodiscard]] WeaponMaterialImages makeMachinedWeaponMaterialImages(
+    WeaponMaterial material, bool stealthFinish = false);
 
 } // namespace gdp::game::visual

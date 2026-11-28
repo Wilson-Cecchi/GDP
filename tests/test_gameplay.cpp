@@ -44,6 +44,57 @@ void updateMany(
     }
 }
 
+void testNavigationSegmentSampling()
+{
+    using namespace gdp::gameplay;
+    using wkc::core::Vec3;
+    const CollisionWorld rooms = CollisionWorld::fromWalkableVolumes(
+        {{{-4.0F, 0.0F, -3.0F}, {-0.25F, 4.0F, 3.0F}},
+         {{-1.5F, 0.0F, -0.6F}, {1.5F, 4.0F, 0.6F}},
+         {{0.25F, 0.0F, -3.0F}, {4.0F, 4.0F, 3.0F}}});
+    const CollisionWorld cover{{{-4.0F, 0.0F, -4.0F}, {4.0F, 5.0F, 4.0F}},
+        {{{-1.0F, 0.0F, -1.0F}, {1.0F, 1.0F, 1.0F}},
+         {{-2.0F, 2.5F, -1.5F}, {-1.5F, 3.0F, 1.5F}}}};
+    const auto sampledClear = [](const CollisionWorld& world, const Vec3 start,
+                                  const Vec3 end, const CharacterCollider collider) {
+        const int samples = std::max(1, static_cast<int>(
+            std::ceil(horizontalDistance(start, end) / 0.18F)));
+        for (int sample = 1; sample <= samples; ++sample) {
+            const float fraction = static_cast<float>(sample)
+                / static_cast<float>(samples);
+            if (!world.canOccupy(start + (end - start) * fraction, collider)) {
+                return false;
+            }
+        }
+        return true;
+    };
+    constexpr CharacterCollider worker{0.3F, 1.8F};
+    constexpr CharacterCollider robot{0.52F, 2.4F};
+    expect(rooms.navigationSegmentClear({-3.0F, 0.0F, 0.0F},
+            {3.0F, 0.0F, 0.0F}, robot),
+        "navigation allows a robot through the center of a 1.2 m corridor");
+    expect(!rooms.navigationSegmentClear({-3.0F, 0.0F, 0.2F},
+            {3.0F, 0.0F, 0.2F}, robot),
+        "navigation rejects a route too close to the corridor wall");
+    const auto checkSamples = [&](const CollisionWorld& world, const Vec3 start,
+                                  const Vec3 end) {
+        for (const auto collider : {worker, robot}) {
+            expect(world.navigationSegmentClear(start, end, collider)
+                    == sampledClear(world, start, end, collider),
+                "navigation broad phase preserves the occupancy samples");
+        }
+    };
+    for (const float offset : {-0.35F, -0.10F, 0.0F, 0.10F, 0.35F}) {
+        checkSamples(rooms, {-3.0F, 0.0F, offset}, {3.0F, 0.0F, -offset});
+        checkSamples(cover, {-3.0F, 0.0F, 1.28F + offset},
+            {3.0F, 0.0F, 1.28F - offset});
+        checkSamples(cover, {-3.0F, 0.0F, 2.5F + offset},
+            {2.5F + offset, 0.0F, -3.0F});
+        checkSamples(cover, {-3.0F, 1.0F, offset}, {3.0F, 1.0F, offset});
+        checkSamples(cover, {-3.0F, 0.0F, offset}, {3.0F, 1.1F, offset});
+    }
+}
+
 void testMovement()
 {
     using namespace gdp::gameplay;
@@ -570,6 +621,7 @@ void testInteractionAndLife()
 
 int main()
 {
+    testNavigationSegmentSampling();
     testMovement();
     testGamepadLook();
     testBunnyHopMovement();

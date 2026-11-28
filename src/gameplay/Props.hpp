@@ -25,6 +25,10 @@ struct PropDamageResult {
     const gdp::entities::Entity& entity,
     const gdp::entities::PropData& prop) noexcept;
 
+// Rectangular practice targets share the Canister type with the red vessel.
+[[nodiscard]] bool isExplosiveCanister(const gdp::entities::Entity& entity,
+    const gdp::entities::PropData& prop) noexcept;
+
 struct PropSolidBounds {
     std::array<wkc::core::Aabb, 5U> parts{};
     std::size_t count{0U};

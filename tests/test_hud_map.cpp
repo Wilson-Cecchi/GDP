@@ -171,6 +171,32 @@ int main()
     expect(!gdp::game::buildHudMap(world, visited, 0U, {}, {}).visible,
         "map stays hidden without an active player room");
 
+    const auto modules = makeDefaultRoomModuleLibrary();
+    constexpr std::array shapedModules{
+        std::pair{centralHubModuleId, RoomRole::Hub},
+        std::pair{maintenanceLModuleId, RoomRole::Normal},
+        std::pair{securityTModuleId, RoomRole::Normal},
+    };
+    for (const auto& [id, role] : shapedModules) {
+        const auto module = std::find_if(modules.begin(), modules.end(),
+            [id](const RoomModule& candidate) { return candidate.id == id; });
+        expect(module != modules.end(), "shaped module exists in the campaign library");
+        if (module == modules.end()) continue;
+        const auto room = instantiateRoom(*module, 1U, role, 7U, {21.0F, 0.0F, -32.0F},
+            wkc::core::QuarterTurn::Degrees90);
+        expect(room.has_value(), "rotated shaped room instantiates");
+        if (!room) continue;
+        World shapedWorld;
+        shapedWorld.rooms.push_back(*room);
+        const auto shapedMap = gdp::game::buildHudMap(shapedWorld, {}, 1U,
+            room->transform.position, {1.0F, 0.0F, 0.0F});
+        const auto& mapped = shapedMap.rooms.front();
+        expect(shapedMap.visible && mapped.outlineCount == module->localOutline.size()
+                && std::equal(room->walkableOutline.begin(), room->walkableOutline.end(),
+                    mapped.outline.begin()),
+            "map preserves the rotated world outline of octagonal and concave rooms");
+    }
+
     if (failures != 0) {
         std::cerr << failures << " minimap test(s) failed\n";
         return 1;

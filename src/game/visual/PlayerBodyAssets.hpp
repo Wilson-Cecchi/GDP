@@ -33,7 +33,8 @@ struct PlayerBodyPose {
 
 [[nodiscard]] PlayerBodyPose samplePlayerBodyPose(const PlayerBodyRenderData& body) noexcept;
 [[nodiscard]] std::array<wkc::render::MeshData, playerBodyMaterialCount> makePlayerBodyMeshes();
-[[nodiscard]] WeaponMaterialImages makeUsedPlayerBodyMaterialImages(PlayerBodyMaterial material);
+[[nodiscard]] WeaponMaterialImages makeUsedPlayerBodyMaterialImages(
+    PlayerBodyMaterial material, bool stealthFinish = false);
 // Reference deformation for bounds/tests; the live renderer skins on the GPU.
 [[nodiscard]] wkc::core::Vec3 deformPlayerBodyVertex(
     const wkc::render::Vertex& vertex, const PlayerBodyPose& pose) noexcept;

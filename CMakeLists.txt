@@ -83,9 +83,10 @@ function(gdp_enable_sanitizers target_name)
     endif()
 
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        # Keep sanitizer diagnostics while making full encounter simulations practical.
         target_compile_options(
             ${target_name}
-            PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer
+            PRIVATE -O1 -fsanitize=address,undefined -fno-omit-frame-pointer
         )
         target_link_options(${target_name} PRIVATE -fsanitize=address,undefined)
     else()
@@ -292,6 +293,8 @@ add_library(
 
 target_compile_features(gdp_visual_renderer PUBLIC cxx_std_20)
 target_include_directories(gdp_visual_renderer PUBLIC src)
+target_compile_definitions(gdp_visual_renderer PRIVATE
+    GDP_ENABLE_TEST_MODE=$<BOOL:${GDP_ENABLE_TEST_MODE}>)
 target_link_libraries(
     gdp_visual_renderer
     PUBLIC
@@ -589,6 +592,9 @@ if(GDP_BUILD_TESTS)
     add_test(NAME player_exosuit_asset COMMAND gdp_player_rig_asset_tests
         "${CMAKE_CURRENT_SOURCE_DIR}/assets/visual/models/player_exosuit/player_exosuit.isplayer")
     set_tests_properties(player_exosuit_asset PROPERTIES TIMEOUT 15)
+    add_test(NAME player_final_asset COMMAND gdp_player_rig_asset_tests
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/visual/models/player_final/player_final.isplayer")
+    set_tests_properties(player_final_asset PROPERTIES TIMEOUT 15)
 
     add_executable(gdp_frontend_tests tests/test_frontend.cpp src/game/MenuFlow.cpp src/game/PlayerFeedback.cpp)
     target_link_libraries(gdp_frontend_tests PRIVATE gdp_gameplay gdp_persistence gdp_visual_renderer)
@@ -1038,6 +1044,9 @@ if(GDP_BUILD_TESTS)
 
     add_test(NAME world_module_systems COMMAND gdp_world_tests)
     set_tests_properties(world_module_systems PROPERTIES TIMEOUT 60)
+    if(GDP_ENABLE_SANITIZERS)
+        set_tests_properties(world_module_systems PROPERTIES TIMEOUT 180)
+    endif()
 
     add_executable(gdp_hud_map_tests tests/test_hud_map.cpp src/game/HudMap.cpp)
     target_link_libraries(gdp_hud_map_tests PRIVATE gdp_world)
@@ -1089,6 +1098,8 @@ if(GDP_BUILD_TESTS)
 
         add_executable(gdp_renderer_gl_tests tests/test_renderer_gl.cpp src/game/MenuFlow.cpp src/game/PlayerFeedback.cpp)
         target_link_libraries(gdp_renderer_gl_tests PRIVATE gdp_visual_renderer gdp_gameplay)
+        target_compile_definitions(gdp_renderer_gl_tests PRIVATE
+            GDP_ENABLE_TEST_MODE=$<BOOL:${GDP_ENABLE_TEST_MODE}>)
         gdp_enable_warnings(gdp_renderer_gl_tests)
         gdp_enable_sanitizers(gdp_renderer_gl_tests)
         gdp_copy_enemy_visual_assets(gdp_renderer_gl_tests)
@@ -1111,6 +1122,9 @@ if(GDP_BUILD_TESTS)
         add_test(NAME player_exosuit_preview_opengl COMMAND gdp_renderer_gl_tests --player-body-only)
         set_tests_properties(player_exosuit_preview_opengl PROPERTIES
             ENVIRONMENT "SDL_VIDEODRIVER=offscreen;GDP_PLAYER_EXOSUIT_PREVIEW=1" TIMEOUT 90)
+        add_test(NAME player_final_preview_opengl COMMAND gdp_renderer_gl_tests --player-body-only)
+        set_tests_properties(player_final_preview_opengl PROPERTIES
+            ENVIRONMENT "SDL_VIDEODRIVER=offscreen;GDP_PLAYER_FINAL_PREVIEW=1" TIMEOUT 90)
         set_tests_properties(player_hands_opengl PROPERTIES
             ENVIRONMENT "SDL_VIDEODRIVER=offscreen" TIMEOUT 30)
         set_tests_properties(weapon_reload_opengl PROPERTIES
@@ -1126,7 +1140,7 @@ if(GDP_BUILD_TESTS)
                 TIMEOUT 60
         )
         if(GDP_ENABLE_SANITIZERS)
-            set_tests_properties(renderer_opengl_pixels PROPERTIES TIMEOUT 60)
+            set_tests_properties(renderer_opengl_pixels PROPERTIES TIMEOUT 180)
         endif()
 
         add_test(

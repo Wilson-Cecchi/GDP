@@ -47,6 +47,9 @@ public:
     [[nodiscard]] bool canOccupy(
         wkc::core::Vec3 feetPosition,
         CharacterCollider collider = {}) const noexcept;
+    [[nodiscard]] bool navigationSegmentClear(
+        wkc::core::Vec3 start, wkc::core::Vec3 end,
+        CharacterCollider collider) const noexcept;
 
 private:
     struct WalkableVolumesTag {

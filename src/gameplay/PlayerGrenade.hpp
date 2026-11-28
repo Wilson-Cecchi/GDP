@@ -6,6 +6,7 @@
 #include "gameplay/Player.hpp"
 
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -51,6 +52,7 @@ struct PlayerGrenade {
     std::uint32_t roomId{0U};
     CollisionWorld collision;
     std::vector<std::uint32_t> reachableRooms;
+    std::optional<bool> shotCredit;
 };
 
 struct GrenadeDetonation {
@@ -58,6 +60,8 @@ struct GrenadeDetonation {
     std::uint32_t roomId{0U};
     CollisionWorld collision;
     std::vector<std::uint32_t> reachableRooms;
+    bool playerCredit{true};
+    bool canister{false};
 };
 
 struct GrenadeHit {
@@ -81,6 +85,12 @@ public:
         float remainingFuseSeconds = grenadeFuseSeconds);
     [[nodiscard]] std::vector<GrenadeDetonation> update(
         float step, const entities::EntityManager& entities);
+    // Tests the nearest thrown grenade along a normalized bullet ray.
+    // The caller clips the ray to other contacts before crossing them.
+    [[nodiscard]] bool triggerByShot(wkc::core::Vec3 origin, wkc::core::Vec3 direction,
+        float distance, bool playerCredit, std::uint32_t roomId = 0U,
+        std::span<const std::uint32_t> additionalRoomIds = {}) noexcept;
+    [[nodiscard]] std::vector<GrenadeDetonation> takeShotDetonations();
     void clear() noexcept { grenades_.clear(); }
     [[nodiscard]] std::span<const PlayerGrenade> grenades() const noexcept
     {

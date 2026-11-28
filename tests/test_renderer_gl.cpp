@@ -2545,9 +2545,13 @@ bool validateNewWeaponVisuals(gdp::game::visual::GdpRenderer& renderer)
         const auto drop = readFrame();
         passed &= floor != drop && save(drop, name + "-ground");
     }
-    // A grenade with only its dark housing visible still changes pixels, but
-    // fails the visual contract: its orange armor must read while held.
+    // The grenade shell must remain readable in the selected palette.
     {
+        const char* stealth = std::getenv("GDP_STEALTH_MATERIAL_PREVIEW");
+        const char* finish = std::getenv("GDP_WEAPON_MATERIAL_PREVIEW");
+        const bool machinedPreview = finish != nullptr && std::string_view{finish} == "1";
+        const bool charcoal = stealth != nullptr ? std::string_view{stealth} == "1"
+            : GDP_ENABLE_TEST_MODE == 0 && !machinedPreview;
         CameraData camera;
         HudRenderData quality;
         passed &= renderer.render(width, height, camera, {}, {}, {}, {},
@@ -2560,19 +2564,28 @@ bool validateNewWeaponVisuals(gdp::game::visual::GdpRenderer& renderer)
             {}, {}, {}, {}, quality, {}, held);
         const auto pixels = readFrame();
         std::size_t visibleOrange = 0U;
+        std::size_t visibleCharcoal = 0U;
         for (std::size_t index = 0U; index < pixels.size(); index += 4U) {
+            const int red = pixels[index];
+            const int green = pixels[index + 1U];
+            const int blue = pixels[index + 2U];
+            const auto delta = std::max({std::abs(red - baseline[index]),
+                std::abs(green - baseline[index + 1U]),
+                std::abs(blue - baseline[index + 2U])});
             if (pixels[index] > 70U
                 && pixels[index] > pixels[index + 1U] + 18U
                 && pixels[index + 1U] > pixels[index + 2U] + 6U
-                && (pixels[index] != baseline[index]
-                    || pixels[index + 1U] != baseline[index + 1U]
-                    || pixels[index + 2U] != baseline[index + 2U])) {
+                && delta > 0) {
                 ++visibleOrange;
             }
+            if (red >= 35 && red <= 110 && std::abs(red - green) < 12
+                && std::abs(green - blue) < 12 && delta >= 10) {
+                ++visibleCharcoal;
+            }
         }
-        if (visibleOrange < 8U) {
-            std::cerr << "Held grenade lost its orange armor: pixels="
-                << visibleOrange << '\n';
+        if (charcoal ? (visibleCharcoal < 8U || visibleOrange >= 8U) : visibleOrange < 8U) {
+            std::cerr << "Held grenade shell palette failed: orange pixels="
+                << visibleOrange << " charcoal pixels=" << visibleCharcoal << '\n';
             passed = false;
         }
     }
@@ -3792,6 +3805,45 @@ int main(const int argc, char** argv)
             glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE,
                 mapHudPixels.data());
 
+            const auto currentRoomPixels = [width, height](const auto& framePixels) {
+                std::size_t count = 0U;
+                for (int y = height / 2; y < height; ++y) {
+                    for (int x = 0; x < width / 3; ++x) {
+                        const auto offset = static_cast<std::size_t>((y * width + x) * 4);
+                        if (framePixels[offset] < 115U && framePixels[offset + 1U] > 190U
+                            && framePixels[offset + 2U] > 195U) {
+                            ++count;
+                        }
+                    }
+                }
+                return count;
+            };
+            const auto renderMapOutline = [&](const std::span<const wkc::core::Vec2> points) {
+                auto shaped = mapHud;
+                auto& room = shaped.map.rooms[0];
+                std::copy(points.begin(), points.end(), room.outline.begin());
+                room.outlineCount = static_cast<std::uint8_t>(points.size());
+                const bool rendered = renderer.render(width, height, {}, {}, {}, {},
+                    {}, {}, {}, {}, {}, shaped);
+                std::vector<std::uint8_t> pixels(baseline.size());
+                glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+                return rendered ? currentRoomPixels(pixels) : 0U;
+            };
+            using wkc::core::Vec2;
+            constexpr std::array octagonalRoom{
+                Vec2{-2, -4}, Vec2{2, -4}, Vec2{4, -2}, Vec2{4, 2},
+                Vec2{2, 4}, Vec2{-2, 4}, Vec2{-4, 2}, Vec2{-4, -2}};
+            constexpr std::array lRoom{
+                Vec2{-4, -4}, Vec2{0, -4}, Vec2{0, 0},
+                Vec2{4, 0}, Vec2{4, 4}, Vec2{-4, 4}};
+            const auto rectangularMapPixels = currentRoomPixels(mapHudPixels);
+            const auto octagonalMapPixels = renderMapOutline(octagonalRoom);
+            const auto concaveMapPixels = renderMapOutline(lRoom);
+            const bool mapOutlinesFillCorrectly =
+                rectangularMapPixels > octagonalMapPixels + 15U
+                && octagonalMapPixels > concaveMapPixels + 15U
+                && concaveMapPixels * 3U > rectangularMapPixels * 2U;
+
             const auto renderMapMarker = [&](const std::size_t roomIndex,
                                              const gdp::game::visual::HudMapMarker marker) {
                 auto marked = mapHud;
@@ -4781,6 +4833,7 @@ int main(const int argc, char** argv)
                 && renderedFunctionalHud && functionalHudChangedChannels > 500U
                 && renderedMapReference && renderedMapHud
                 && mapMarkersDistinct
+                && mapOutlinesFillCorrectly
                 && renderedBentMapHud && mapRouteChangedChannels > 5U
                 && renderedNarrowRoomMapHud && mapFootprintChangedChannels > 5U
                 && renderedExploredMapHud && mapHudChangedChannels > 100U
@@ -4906,6 +4959,8 @@ int main(const int argc, char** argv)
                           << " robot=" << industrialRobotChangedChannels << '\n';
                 std::cerr << "UI gates: map=" << mapHudChangedChannels
                           << " route=" << mapRouteChangedChannels << " footprint=" << mapFootprintChangedChannels
+                          << " outlines=" << rectangularMapPixels << '/'
+                          << octagonalMapPixels << '/' << concaveMapPixels
                           << " exploration=" << mapExplorationChangedChannels
                           << " timer=" << runTimerChangedChannels << " campaign=" << campaignTimerChangedChannels
                           << " record=" << speedrunRecordChangedChannels

@@ -1,6 +1,7 @@
 #include "gameplay/Props.hpp"
 
 #include <algorithm>
+#include <cmath>
 
 namespace gdp::gameplay {
 
@@ -105,6 +106,14 @@ CollisionWorld collisionWorldWithProps(
     return CollisionWorld::fromWalkableVolumes(
         base.walkableVolumes(), std::move(solids), base.walkableOutline(),
         base.volumeOutlines(), base.octagonalSolids());
+}
+
+bool isExplosiveCanister(const gdp::entities::Entity& entity,
+    const gdp::entities::PropData& prop) noexcept
+{
+    const auto scale = entity.transform.scale;
+    return prop.type == gdp::entities::PropType::Canister && prop.maximumHealth > 0.0F
+        && std::abs(scale.x - scale.z) <= std::min(scale.x, scale.z) * 0.35F;
 }
 
 PropDamageResult damageProp(

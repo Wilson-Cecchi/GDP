@@ -42,8 +42,16 @@ during the per-round reload. The grenade uses one model for first-person and
 in-flight rendering; its ring is a detachable group. If an export is absent or
 invalid, the older procedural model remains available as a fallback.
 
-Triangle counts for the current edited sources: grenade 5,780; rifle 2,908;
-pistol 2,688; knife 860; sniper 3,684; shotgun 3,544; SMG 2,996.
-Each uses at most six material IDs.
+The pistol, rifle, sniper, shotgun and SMG exports suppress small bevels for the
+in-game triangle budgets. The sniper and shotgun also simplify selected
+scope rings, pump ribs and fasteners. The editable sources retain the
+original detail and the exports preserve the grip geometry and rigid parts.
+After changing one of those models, run the exporter on the saved
+source even if its build script also wrote an export.
+
+Current exports use 3,212 triangles for the rifle, 3,980 for the sniper,
+3,820 for the shotgun and 2,984 for the SMG. The grenade uses 5,780
+triangles, the pistol 3,160 and the knife 860. Each uses at most six
+material IDs.
 These are review assets; offscreen captures and automated tests do not replace
 visual and performance review in a normal game session.

@@ -339,6 +339,11 @@ private:
     wkc::render::Shader shadow6Shader_{};
     wkc::render::Shader lowSpecShader_{};
     wkc::render::Shader shadowDepthShader_{};
+    wkc::render::SpotlightShadowMap flashlightShadowMap_{};
+    wkc::core::Mat4 flashlightShadowProjection_{};
+    wkc::core::Vec3 flashlightShadowOrigin_{};
+    wkc::core::Vec3 flashlightShadowDirection_{};
+    bool flashlightShadowReady_{false};
     std::array<wkc::render::ShadowCubeMap, maxRenderedRoomLights> shadowCubes_{};
     bool geometryShadowsEnabled_{false};
     std::uint32_t shadowCubeCount_{0U};
@@ -366,15 +371,21 @@ private:
     wkc::render::Mesh smokePuff_{};
     std::array<std::array<wkc::render::Mesh, weaponMaterialCount>,
         weaponRoleCount> weaponMeshes_{};
+    std::array<wkc::core::Aabb, weaponRoleCount> weaponBounds_{};
     std::array<std::array<std::array<wkc::render::Mesh, weaponMaterialCount>,
         weaponPartCount>, weaponRoleCount> weaponPartMeshes_{};
     std::array<WeaponGpuMaterial, weaponMaterialCount> weaponMaterials_{};
+    bool weaponFinishPreview_{false};
+    bool stealthFinishPreview_{false};
     std::array<wkc::render::Mesh, playerBodyMaterialCount> playerBodyMeshes_{};
     std::array<WeaponGpuMaterial, playerBodyMaterialCount> playerBodyMaterials_{};
     bool playerRigPreview_{false};
+    bool playerFinalPreview_{false};
     std::optional<PlayerRigAsset> playerRigAsset_{};
     std::array<wkc::render::Mesh, playerExosuitMeshCount> playerRigMeshes_{};
     std::array<wkc::render::Texture, playerExosuitMaterialCount> playerRigAlbedo_{};
+    // Fixed chest bracket followed by the pivoting housing, bezel and lens.
+    std::array<wkc::render::Mesh, 4U> playerFlashlightMeshes_{};
     std::array<wkc::render::Mesh, playerHandsMaterialCount> playerHandsMeshes_{};
     std::array<wkc::render::Mesh, playerHandsMaterialCount> playerSingleHandMeshes_{};
     std::array<WeaponGpuMaterial, playerHandsMaterialCount> playerHandsMaterials_{};

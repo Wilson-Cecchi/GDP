@@ -297,8 +297,23 @@ PlayerRigPalette samplePlayerRigPalette(const PlayerRigAsset& asset,
     }
     if (std::isfinite(body.crouchAmount) && body.crouchAmount > 0.0F)
         result = blend(result,sample(clip(asset,"Crouch"),1.0F),body.crouchAmount);
-    if (std::isfinite(body.airborneStrength) && body.airborneStrength > 0.0F)
-        result = blend(result,sample(clip(asset,"Jump"),0.5F),body.airborneStrength);
+    if (std::isfinite(body.airborneStrength) && body.airborneStrength > 0.0F) {
+        const auto& jumpClip = clip(asset,"Jump");
+        auto jump = sample(jumpClip,0.5F);
+        if (!jumpClip.frames.empty()) {
+            // The player controller already moves the actor and camera. Strip
+            // the clip's root translation from every bone while keeping the
+            // poses of the limbs relative to the root.
+            const auto travel = column(jump.front(),3U)
+                - column(jumpClip.frames.front().front(),3U);
+            for (auto& bone : jump) {
+                bone.elements[12] -= travel.x;
+                bone.elements[13] -= travel.y;
+                bone.elements[14] -= travel.z;
+            }
+        }
+        result = blend(result,jump,body.airborneStrength);
+    }
     const bool primary = weapon.role == HudWeaponRole::Carbine
         || weapon.role == HudWeaponRole::Sniper
         || weapon.role == HudWeaponRole::Shotgun

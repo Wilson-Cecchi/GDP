@@ -625,6 +625,14 @@ world::InitialEntitySet populateTestArena(world::World& arena, entities::EntityM
             .health = 1'000'000.0F, .maximumHealth = 1'000'000.0F,
             .visualSeed = arena.masterSeed + 40U + i}));
     }
+    // Put two pressure vessels in the sheltered lane, away from the spawn.
+    for (const float x : {8.0F, 11.0F}) {
+        room.entities.push_back(manager.createProp({
+            .transform = {.position = {x, 0.0F, -11.0F},
+                .scale = {0.46F, 1.02F, 0.46F}},
+            .roomId = room.id, .type = PropType::Canister, .solid = true,
+            .visualSeed = arena.masterSeed + (x < 10.0F ? 52U : 53U)}));
+    }
     return result;
 }
 }

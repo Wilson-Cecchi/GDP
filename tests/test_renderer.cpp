@@ -20,7 +20,6 @@
 #include <numbers>
 #include <string>
 #include <string_view>
-#include <tuple>
 #include <utility>
 
 namespace {
@@ -1728,60 +1727,48 @@ void testSniperScopePresentation()
 void testDroppedWeaponPose()
 {
     using namespace gdp::game::visual;
-    const DroppedWeaponPose beginning = sampleDroppedWeaponPose(
-        123U, PickupVisualRole::Weapon, 0.0F);
-    const DroppedWeaponPose middle = sampleDroppedWeaponPose(
-        123U, PickupVisualRole::Weapon, 0.5F);
-    const DroppedWeaponPose settled = sampleDroppedWeaponPose(
-        123U, PickupVisualRole::Weapon, 1.0F);
+    const auto carbine = weaponViewmodelBounds(
+        makeWeaponViewmodelMeshes(HudWeaponRole::Carbine));
+    const DroppedWeaponPose beginning = sampleDroppedWeaponPose(123U, carbine, 0.0F);
+    const DroppedWeaponPose middle = sampleDroppedWeaponPose(123U, carbine, 0.5F);
+    const DroppedWeaponPose settled = sampleDroppedWeaponPose(123U, carbine, 1.0F);
     expect(beginning.height > middle.height && middle.height > settled.height,
         "dropped weapon falls toward the floor without changing pickup position");
     expect(std::abs(settled.rollDegrees) == 90.0F,
         "dropped weapon rests on its side");
-    expect(settled == sampleDroppedWeaponPose(
-            123U, PickupVisualRole::Weapon, 1.0F),
+    expect(settled == sampleDroppedWeaponPose(123U, carbine, 1.0F),
         "dropped pose is deterministic per pickup identity");
-    expect(sampleDroppedWeaponPose(124U, PickupVisualRole::Weapon, 1.0F)
-            != settled,
+    expect(sampleDroppedWeaponPose(124U, carbine, 1.0F) != settled,
         "different pickups may settle at different angles");
-    expect(sampleDroppedWeaponPose(123U, PickupVisualRole::DroppedPistol, 1.0F)
-            .height < settled.height,
-        "pistol uses its own floor contact height");
-    expect(sampleDroppedWeaponPose(123U, PickupVisualRole::Weapon,
+    expect(sampleDroppedWeaponPose(123U, carbine,
             std::numeric_limits<float>::quiet_NaN()) == settled,
         "non-finite drop progress settles safely");
-    for (const auto& [role, visualRole, seed] : std::array{
-             std::tuple{HudWeaponRole::Pistol, PickupVisualRole::DroppedPistol, 123U},
-             std::tuple{HudWeaponRole::Carbine, PickupVisualRole::Weapon, 456U},
-             std::tuple{HudWeaponRole::Sniper, PickupVisualRole::DroppedSniper, 123U},
-             std::tuple{HudWeaponRole::Sniper, PickupVisualRole::DroppedSniper, 128U},
-             std::tuple{HudWeaponRole::Shotgun, PickupVisualRole::DroppedShotgun, 123U},
-             std::tuple{HudWeaponRole::Shotgun, PickupVisualRole::DroppedShotgun, 128U},
-             std::tuple{HudWeaponRole::SubmachineGun,
-                 PickupVisualRole::DroppedSubmachineGun, 123U},
-             std::tuple{HudWeaponRole::SubmachineGun,
-                 PickupVisualRole::DroppedSubmachineGun, 128U},
-         }) {
-        const DroppedWeaponPose contact
-            = sampleDroppedWeaponPose(seed, visualRole, 1.0F);
-        const float sine = std::sin(contact.rollDegrees
-            * std::numbers::pi_v<float> / 180.0F);
-        const float cosine = std::cos(contact.rollDegrees
-            * std::numbers::pi_v<float> / 180.0F);
-        float lowestPoint = std::numeric_limits<float>::max();
-        for (const auto& mesh : makeWeaponViewmodelMeshes(role)) {
-            for (const auto& vertex : mesh.vertices) {
-                lowestPoint = std::min(lowestPoint,
-                    contact.height + sine * vertex.position.x
-                        + cosine * vertex.position.y);
+    for (const auto role : {HudWeaponRole::Pistol, HudWeaponRole::Carbine,
+             HudWeaponRole::Sniper, HudWeaponRole::Shotgun,
+             HudWeaponRole::SubmachineGun}) {
+        const auto meshes = makeWeaponViewmodelMeshes(role);
+        const auto bounds = weaponViewmodelBounds(meshes);
+        for (const auto seed : {123U, 128U}) {
+            for (const float progress : {0.0F, 0.5F, 0.95F, 1.0F}) {
+                const DroppedWeaponPose contact
+                    = sampleDroppedWeaponPose(seed, bounds, progress);
+                const auto rotation = wkc::core::rotationZMatrix(contact.rollDegrees
+                    * std::numbers::pi_v<float> / 180.0F);
+                float lowestPoint = std::numeric_limits<float>::max();
+                for (const auto& mesh : meshes) {
+                    for (const auto& vertex : mesh.vertices) {
+                        lowestPoint = std::min(lowestPoint, contact.height
+                            + rotation.elements[1] * vertex.position.x
+                            + rotation.elements[5] * vertex.position.y);
+                    }
+                }
+                expect(lowestPoint >= 0.0F, "falling weapon stays above the floor");
+                if (progress == 1.0F) {
+                    expect(lowestPoint < 0.002F,
+                        "settled weapon mesh touches the floor on either side");
+                }
             }
         }
-        if (lowestPoint < -0.002F || lowestPoint >= 0.025F) {
-            std::cerr << "Ground contact role=" << static_cast<int>(role)
-                << " seed=" << seed << " lowest=" << lowestPoint << '\n';
-        }
-        expect(lowestPoint >= -0.002F && lowestPoint < 0.025F,
-            "settled weapon mesh touches floor without clipping");
     }
 }
 

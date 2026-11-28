@@ -910,6 +910,32 @@ std::array<MeshData, weaponMaterialCount> makeWeaponViewmodelMeshes(
     return builder.finish();
 }
 
+wkc::core::Aabb weaponViewmodelBounds(
+    const std::array<MeshData, weaponMaterialCount>& meshes) noexcept
+{
+    std::optional<wkc::core::Aabb> bounds;
+    for (const MeshData& mesh : meshes) {
+        if (mesh.vertices.empty()) {
+            continue;
+        }
+        if (!bounds) {
+            bounds = mesh.bounds;
+            continue;
+        }
+        bounds->minimum = {
+            std::min(bounds->minimum.x, mesh.bounds.minimum.x),
+            std::min(bounds->minimum.y, mesh.bounds.minimum.y),
+            std::min(bounds->minimum.z, mesh.bounds.minimum.z),
+        };
+        bounds->maximum = {
+            std::max(bounds->maximum.x, mesh.bounds.maximum.x),
+            std::max(bounds->maximum.y, mesh.bounds.maximum.y),
+            std::max(bounds->maximum.z, mesh.bounds.maximum.z),
+        };
+    }
+    return bounds.value_or(wkc::core::Aabb{});
+}
+
 WeaponPartMeshes makeWeaponViewmodelParts(const HudWeaponRole role)
 {
     const auto complete = makeWeaponViewmodelMeshes(role);
@@ -1018,6 +1044,137 @@ WeaponMaterialImages makeUsedWeaponMaterialImages(
                 + (contactWear ? 37 : 0));
             images.properties.rgba[offset + 2U] = 245U;
             images.properties.rgba[offset + 3U] = 255U;
+        }
+    }
+    return images;
+}
+
+WeaponMaterialImages makeMachinedWeaponMaterialImages(
+    const WeaponMaterial material, const bool stealthFinish)
+{
+    if (material == WeaponMaterial::Sight || material == WeaponMaterial::Recess) {
+        return makeUsedWeaponMaterialImages(material);
+    }
+
+    constexpr int size = 512;
+    const bool painted = material == WeaponMaterial::AccentPaint;
+    const bool bare = material == WeaponMaterial::BareSteel;
+    const bool polymer = material == WeaponMaterial::Polymer;
+    const auto finish = painted ? (stealthFinish
+            ? std::array{52.0F, 55.0F, 60.0F} : std::array{173.0F, 105.0F, 58.0F})
+        : bare ? (stealthFinish
+            ? std::array{139.0F, 141.0F, 144.0F} : std::array{185.0F, 187.0F, 189.0F})
+        : polymer ? (stealthFinish
+            ? std::array{101.0F, 100.0F, 98.0F} : std::array{149.0F, 146.0F, 141.0F})
+        : (stealthFinish
+            ? std::array{98.0F, 102.0F, 108.0F} : std::array{152.0F, 158.0F, 165.0F});
+    const auto exposed = stealthFinish ? std::array{92.0F, 96.0F, 102.0F}
+        : std::array{153.0F, 157.0F, 160.0F};
+    WeaponMaterialImages images;
+    for (auto* image : {&images.albedo, &images.normal, &images.properties}) {
+        image->width = image->height = size;
+        image->rgba.resize(static_cast<std::size_t>(size * size * 4));
+    }
+    const auto seed = 0xA4D31U + static_cast<std::uint32_t>(material) * 0x93B1U;
+    const auto noise = [seed](const int x, const int y, const std::uint32_t salt) {
+        return static_cast<float>(pixelNoise(x, y, seed ^ salt) & 0xffffU) / 65535.0F;
+    };
+    const auto field = [&](const int x, const int y, const int cells) {
+        const float px = static_cast<float>((x + size) % size * cells) / size;
+        const float py = static_cast<float>((y + size) % size * cells) / size;
+        const int ix = static_cast<int>(px);
+        const int iy = static_cast<int>(py);
+        const float tx = px - static_cast<float>(ix);
+        const float ty = py - static_cast<float>(iy);
+        const float sx = tx * tx * (3.0F - 2.0F * tx);
+        const float sy = ty * ty * (3.0F - 2.0F * ty);
+        const int nextX = (ix + 1) % cells;
+        const int nextY = (iy + 1) % cells;
+        const auto salt = static_cast<std::uint32_t>(cells) * 0x6289U;
+        return std::lerp(std::lerp(noise(ix, iy, salt), noise(nextX, iy, salt), sx),
+            std::lerp(noise(ix, nextY, salt), noise(nextX, nextY, salt), sx), sy);
+    };
+    const auto byte = [](const float value) {
+        return static_cast<std::uint8_t>(std::clamp(value, 0.0F, 255.0F) + 0.5F);
+    };
+    const auto texel = [](const int x, const int y) {
+        return static_cast<std::size_t>(((y + size) % size) * size + (x + size) % size);
+    };
+
+    // Finite marks in independent directions leave clean metal between scratches.
+    std::vector<float> scratches(size * size, 0.0F);
+    if (!polymer) {
+        for (int mark = 0; mark < 660; ++mark) {
+            const int x = static_cast<int>(noise(mark, 0, 181U) * (size - 1));
+            const int y = static_cast<int>(noise(mark, 1, 181U) * (size - 1));
+            const float angle = noise(mark, 2, 181U) * 2.0F * std::numbers::pi_v<float>;
+            const float length = 2.5F + (mark < 44 ? 21.0F : 10.0F) * noise(mark, 3, 181U);
+            const float width = 0.55F + 0.9F * noise(mark, 4, 181U);
+            const float strength = 0.35F + 0.65F * noise(mark, 5, 181U);
+            const float cosine = std::cos(angle);
+            const float sine = std::sin(angle);
+            const int bounds = static_cast<int>(std::ceil(length + width));
+            for (int dy = -bounds; dy <= bounds; ++dy) {
+                for (int dx = -bounds; dx <= bounds; ++dx) {
+                    const float offsetX = static_cast<float>(dx);
+                    const float offsetY = static_cast<float>(dy);
+                    const float along = std::abs(offsetX * cosine + offsetY * sine);
+                    const float across = std::abs(offsetY * cosine - offsetX * sine);
+                    const float taper = std::max(0.0F, 1.0F - along / length);
+                    const float stroke = std::max(0.0F, 1.0F - across / width)
+                        * taper * strength;
+                    float& sample = scratches[texel(x + dx, y + dy)];
+                    sample = std::max(sample, stroke);
+                }
+            }
+        }
+    }
+    const auto height = [&](const int x, const int y) {
+        return field(x, y, 137) - 0.48F * scratches[texel(x, y)];
+    };
+    for (int y = 0; y < size; ++y) {
+        for (int x = 0; x < size; ++x) {
+            const float patina = field(x, y, 18);
+            const float stipple = field(x, y, 137) - 0.5F;
+            const float fineGrain = noise(x, y, 201U) - 0.5F;
+            const float pitting = std::max(0.0F, field(x, y, 96) - 0.74F) * 4.0F;
+            const float scratch = scratches[texel(x, y)];
+            const float abrasion = field(x, y, 37) * 0.57F + field(x, y, 99) * 0.43F;
+            const float chip = painted
+                ? std::clamp((abrasion - 0.70F) * 11.0F + scratch * 0.26F, 0.0F, 1.0F)
+                : 0.0F;
+            const float rim = painted
+                ? std::clamp((abrasion - 0.63F) * 8.0F, 0.0F, 1.0F) * (1.0F - chip)
+                : 0.0F;
+            const float variation = (patina - 0.5F) * (painted ? 19.0F : 12.0F)
+                + stipple * (polymer ? 35.0F : 24.0F) + fineGrain * 12.0F
+                - pitting * (bare ? 20.0F : 23.0F) - rim * 18.0F
+                + scratch * (painted ? 6.0F : bare ? 48.0F : 58.0F);
+            const auto offset = texel(x, y) * 4U;
+            for (std::size_t channel = 0U; channel < finish.size(); ++channel) {
+                images.albedo.rgba[offset + channel] = byte(
+                    std::lerp(finish[channel], exposed[channel], chip) + variation);
+            }
+            const float dx = height(x + 1, y) - height(x - 1, y);
+            const float dy = height(x, y + 1) - height(x, y - 1);
+            const float normalStrength = polymer ? 36.0F : 27.0F;
+            images.normal.rgba[offset] = byte(128.0F - dx * normalStrength);
+            images.normal.rgba[offset + 1U] = byte(128.0F - dy * normalStrength);
+            images.normal.rgba[offset + 2U] = 255U;
+            const float rough = painted ? std::lerp(stealthFinish ? 183.0F : 166.0F, 101.0F, chip)
+                : bare ? 98.0F : polymer ? 220.0F : 124.0F;
+            const float metal = painted ? std::lerp(18.0F, 220.0F, chip)
+                : bare ? 228.0F : polymer ? 0.0F : 181.0F;
+            images.properties.rgba[offset] = byte(
+                rough + (patina - 0.5F) * 26.0F + stipple * 24.0F
+                    + pitting * 16.0F - scratch * 24.0F);
+            images.properties.rgba[offset + 1U] = byte(metal);
+            images.properties.rgba[offset + 2U] = byte(251.0F - pitting * 18.0F - rim * 8.0F);
+            // Albedo alpha supplies a sparse mask for bevel wear in all profiles.
+            images.albedo.rgba[offset + 3U] = byte(
+                std::clamp((abrasion - 0.53F) * 3.4F + scratch * 0.45F, 0.0F, 1.0F)
+                    * 255.0F);
+            images.normal.rgba[offset + 3U] = images.properties.rgba[offset + 3U] = 255U;
         }
     }
     return images;

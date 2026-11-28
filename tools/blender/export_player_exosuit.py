@@ -17,10 +17,12 @@ from mathutils import Matrix
 
 
 ROOT = Path(__file__).resolve().parents[2]
-SOURCE = ROOT / "assets/visual/models/player_exosuit/player_exosuit.blend"
-DEST = ROOT / "assets/visual/models/player_exosuit/player_exosuit.isplayer"
-if Path(bpy.data.filepath).resolve() != SOURCE.resolve():
-    raise RuntimeError("Open player_exosuit.blend before exporting")
+SOURCE = Path(bpy.data.filepath).resolve()
+MODELS = ROOT / "assets/visual/models"
+FINAL = SOURCE == MODELS / "player_final/player_final.blend"
+if not FINAL and SOURCE != MODELS / "player_exosuit/player_exosuit.blend":
+    raise RuntimeError("Open player_exosuit.blend or player_final.blend before exporting")
+DEST = SOURCE.with_suffix(".isplayer")
 RIG = bpy.data.objects["Player_Rig"]
 MAGIC = b"ISPLYR04"
 MATERIALS = (
@@ -112,7 +114,8 @@ def object_part(obj):
     if obj.name.startswith(HELMET_PREFIXES):
         assert used == {"neck"}, (obj.name, used)
         return 4
-    if obj.name in WORLD_ONLY_ARMOR:
+    if (obj.name in WORLD_ONLY_ARMOR or obj.get("world_only")
+            or (FINAL and obj.name.startswith("Glove_"))):
         assert used == {"chest"} or used <= ARM_BONES["L"] or used <= ARM_BONES["R"], (obj.name, used)
         return 4
     assert "neck" not in used, (obj.name, used)
@@ -128,7 +131,8 @@ def object_part(obj):
 
 
 source_meshes = sorted((obj for obj in bpy.data.objects
-                        if obj.type == "MESH" and obj.name not in EXCLUDED),
+                        if obj.type == "MESH" and obj.name not in EXCLUDED
+                        and not obj.get("review_only")),
                        key=lambda obj: obj.name)
 objects_by_part = {part: [] for part in range(len(PARTS))}
 for obj in source_meshes:
@@ -138,9 +142,16 @@ for obj in source_meshes:
     objects_by_part[object_part(obj)].append(obj)
 assert sum(map(len, objects_by_part.values())) == len(source_meshes)
 assert all(objects_by_part[part] for part in range(len(PARTS)))
-assert len(objects_by_part[4]) == 26 + len(WORLD_ONLY_ARMOR)
-assert WORLD_ONLY_ARMOR <= {obj.name for obj in objects_by_part[4]}
-assert "Grenade_Right_Front_Clip" in {obj.name for obj in objects_by_part[0]}
+world_objects = {obj.name for obj in objects_by_part[4]}
+torso_objects = {obj.name for obj in objects_by_part[0]}
+if FINAL:
+    assert {"Dorsal_Rail.L", "Dorsal_Rail.R"} <= world_objects
+    assert "Belt_Grenade_Left_Clip" in torso_objects
+    assert "Grenade_Right_Front_Clip" not in torso_objects
+else:
+    assert len(world_objects) == 26 + len(WORLD_ONLY_ARMOR)
+    assert WORLD_ONLY_ARMOR <= world_objects
+    assert "Grenade_Right_Front_Clip" in torso_objects
 
 
 def flatten_material(part_id, material_id):

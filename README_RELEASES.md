@@ -77,17 +77,33 @@ auditoria de 02/11 não foram promovidos.
 O Download público só muda após CI do SHA exato da `main`, builds das quatro
 plataformas e conclusão do workflow de release.
 
-### Versão 0.1.11 (candidata)
+### Versão 0.1.11
 
-O próximo pacote reúne o acabamento das salas da campanha, o terminal de
+Esta versão reúne o acabamento das salas da campanha, o terminal de
 missão definitivo, ajustes de colisão e posicionamento dos objetos, a reforma
 das portas e corredores com trechos estreitos e largos, e os menus revisados.
 A opção de escala da interface agora também altera os elementos do HUD durante
 a partida; em janelas estreitas, a ampliação é limitada para evitar sobreposição.
-Os cérebros ativos não mudam neste pacote.
+Os cérebros ativos são os da 0.1.10.
 
-A publicação depende da CI na revisão exata e do workflow de pacotes das quatro
-plataformas, conforme as etapas abaixo.
+### Versão 0.1.12
+
+A campanha mantém a janela aberta entre andares e o minimapa segue o contorno
+das salas e a posição das portas. O menu inicial ganhou um cenário industrial
+e o menu de configurações mantém as abas perto do topo. A escala da interface
+alcança o menu inicial e o HUD. O renderizador aceita até 16 luzes e prepara a
+geometria das salas com antecedência.
+
+O Player articulado e as armas com acabamento grafite são o visual padrão no
+download. A lanterna fica no peito e projeta luz e sombras a partir da lente.
+Carabina, submetralhadora, escopeta, sniper e pistola ganharam modelos detalhados
+com orçamento de triângulos ajustado. As armas largadas usam a própria malha
+para calcular o contato com o chão.
+
+Tiros detonam cilindros e granadas lançadas. Os cilindros podem explodir em cadeia.
+Os inimigos comuns se movem 20% mais rápido e o Boss, 15%. A busca de rotas
+faz menos testes de colisão em salas com muitos obstáculos, corrigindo os picos
+medidos no Confinamento. A versão usa os cérebros ativos da 0.1.11.
 
 ## Preparação única
 

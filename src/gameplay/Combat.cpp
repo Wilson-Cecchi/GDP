@@ -1,4 +1,5 @@
 #include "gameplay/Combat.hpp"
+#include "gameplay/PlayerGrenade.hpp"
 
 #include "gameplay/Props.hpp"
 #include "world/RoomFootprint.hpp"
@@ -679,7 +680,8 @@ static ShotContact traceHitscan(
     const std::uint32_t roomId,
     const CollisionWorld& collisionWorld,
     gdp::entities::EntityManager& manager,
-    const std::span<const std::uint32_t> additionalRoomIds) noexcept
+    const std::span<const std::uint32_t> additionalRoomIds,
+    PlayerGrenadeSystem* const grenades = nullptr) noexcept
 {
     direction = wkc::core::normalized(direction);
     if (wkc::core::length(direction) <= 1.0e-7F || range <= 0.0F) {
@@ -759,6 +761,14 @@ static ShotContact traceHitscan(
         }
     }
 
+    const float grenadeRayLimit = std::min({range, worldDistance,
+        nearestHit ? nearestHit->distance : range});
+    if (grenades != nullptr && archetype != WeaponArchetype::Knife
+        && grenades->triggerByShot(origin, direction, grenadeRayLimit, true,
+            roomId, additionalRoomIds)) {
+        return {ShotOutcome::DetonatedGrenade, std::nullopt, {}, std::nullopt};
+    }
+
     if (nearestHit) {
         const gdp::entities::Entity* target = manager.find(nearestHit->target);
         const bool targetIsProp = target != nullptr
@@ -796,8 +806,11 @@ static ShotContact traceHitscan(
                 directPotHit = rayAabbInterval(origin, direction,
                     propCollisionBounds(*target, potState), range).has_value();
             }
+            const float propDamage = archetype != WeaponArchetype::Knife && prop
+                    && isExplosiveCanister(*target, *prop)
+                ? prop->health : damageAmount;
             const PropDamageResult damage
-                = damageProp(manager, nearestHit->target, damageAmount, directPotHit);
+                = damageProp(manager, nearestHit->target, propDamage, directPotHit);
             const ShotOutcome outcome = damage.outcome == PropDamageOutcome::Destroyed
                 ? ShotOutcome::Destroyed
                 : damage.outcome == PropDamageOutcome::Damaged ? ShotOutcome::Hit
@@ -837,7 +850,7 @@ ShotResult fireHitscan(
     const std::uint32_t roomId, const CollisionWorld& collisionWorld,
     gdp::entities::EntityManager& manager, const float spreadScale,
     const std::span<const std::uint32_t> additionalRoomIds,
-    const float movementInaccuracyDegrees) noexcept
+    const float movementInaccuracyDegrees, PlayerGrenadeSystem* const grenades) noexcept
 {
     const auto readiness = weapon.tryFire();
     if (readiness != FireReadiness::Fired) {
@@ -856,7 +869,7 @@ ShotResult fireHitscan(
             movementInaccuracyDegrees);
         contacts[i] = traceHitscan(weapon.definition().range, weapon.damage(),
             weapon.definition().archetype, origin, ray, roomId, collisionWorld,
-            manager, additionalRoomIds);
+            manager, additionalRoomIds, grenades);
         // Keep the most significant contact in the legacy summary fields.
         if (contacts[i].outcome > contacts[representative].outcome) representative = i;
     }
